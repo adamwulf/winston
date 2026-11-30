@@ -1601,6 +1601,22 @@ struct KokoroCancellingTests {
 // MARK: - Pieces
 
 @Suite struct KokoroSentenceTests {
+    @Test func kokoroReceivesTheWordsOfIdentifiersInATelegramReply() {
+        let reply = "Done: started catalyst-toolkit-test (codex, allume-ios) for testPencilMenuPlusOpensChooserAndXIBButtonsToggleAndDelete, with the CI junit path. Told code-coverage that its sub agents must signal completion when ready for your review and merge."
+        let text = PronunciationReplacer([]).replaced(in: SpokenText.speakable(reply))
+        let kokoro = KokoroText(dictionaryWords: ["done"])
+
+        #expect(KokoroText.sentences(in: text).map(kokoro.spoken) == [
+            "Done: started catalyst toolkit test (codex, allume ios) for test Pencil Menu Plus Opens Chooser And X eye B Buttons Toggle And Delete, with the C eye junit path.",
+            "Told code coverage that its sub agents must signal completion when ready for your review and merge.",
+        ])
+    }
+
+    @Test func splittingHyphenatedNamesKeepsNumericRangesAndNumberWords() {
+        let kokoro = KokoroText(dictionaryWords: [])
+        #expect(kokoro.spoken("test-suite ran 21-25 tests.") == "test suite ran twenty-one to twenty-five tests.")
+    }
+
     @Test func aMessageIsSplitIntoItsSentences() {
         #expect(KokoroText.sentences(in: "Hello there. How are you? I'm fine!") == ["Hello there.", "How are you?", "I'm fine!"])
     }
