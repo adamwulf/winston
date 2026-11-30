@@ -558,7 +558,9 @@ struct KokoroText {
         let words = CompoundWords.split(sentence, includingLowercaseWordsWhere: { word in
             !acronyms.isKnown(word.lowercased())
         })
-        let expanded = numbers.spelledOut(SpokenDashes.spaced(words))
+        // Mark name dots before spelling out the digits beside them.
+        let dotted = Self.expandingDots(in: SpokenDashes.spaced(words))
+        let expanded = numbers.spelledOut(dotted)
         return acronyms.spelledOut(expanded)
     }
 
@@ -571,8 +573,17 @@ struct KokoroText {
         for line in text.split(whereSeparator: \.isNewline) {
             let line = String(line)
             tokenizer.string = line
+            var start: String.Index?
             tokenizer.enumerateTokens(in: line.startIndex..<line.endIndex) { range, _ in
-                let sentence = line[range].trimmingCharacters(in: .whitespaces)
+                // The tokenizer can end a sentence inside a dotted name, as in "file.中文".
+                let end = range.upperBound
+                if line[..<end].last == ".", let left = line.index(end, offsetBy: -2, limitedBy: line.startIndex),
+                   line[left...].starts(with: nameDot) {
+                    start = start ?? range.lowerBound
+                    return true
+                }
+                let sentence = line[(start ?? range.lowerBound)..<end].trimmingCharacters(in: .whitespaces)
+                start = nil
                 if !sentence.isEmpty {
                     sentences.append(sentence)
                 }
@@ -580,6 +591,13 @@ struct KokoroText {
             }
         }
         return sentences
+    }
+
+    // Match the left character and period, leaving the next character available for "a.b.c".
+    private static var nameDot: Regex<Substring> { #/\p{L}\.(?=[\p{L}\d])|\d\.(?=\p{L})/# }
+
+    static func expandingDots(in text: String) -> String {
+        text.replacing(nameDot) { $0.output.dropLast() + " dot " }
     }
 }
 
