@@ -2096,6 +2096,25 @@ private func press(_ loop: VoiceLoop, talkingOn bed: VoiceTestBed) async throws 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct PushToTalkTests {
+    @Test func releasingAHoldWithOnlyAPeriodSendsNothing() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        let sent = UtteranceLog(loop)
+        let held = try await press(loop, talkingOn: bed)
+        bed.recognizer.hear(" . ", over: held, isFinal: true)
+        try #require(await eventually { loop.state == .listening(partial: ".") })
+
+        loop.endTalking()
+
+        try #require(await eventually { loop.state == .listening(partial: "") })
+        // The following message confirms the consumer has read past the released hold.
+        bed.audio.isVoicePresent = false
+        loop.isPushToTalk = false
+        bed.recognizer.hear("Version 2.1 is ready.", over: later, isFinal: true)
+        #expect(await eventually { sent.texts == ["Version 2.1 is ready."] })
+    }
+
     @Test func aPressBeforeTheLoopIsListeningDoesNothing() async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()

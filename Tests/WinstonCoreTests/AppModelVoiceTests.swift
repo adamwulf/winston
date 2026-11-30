@@ -20,19 +20,25 @@ private let airPods = AudioDevices(
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct VoiceModeTests {
-    @Test func whatIsSaidIsSentToTheCurrentChatMarkedAsSpoken() async throws {
+    @Test(arguments: [".", " . ", "\t.\n"])
+    func aLonePeriodIsSkippedAndTheNextSentenceIsSentToTheCurrentChat(_ period: String) async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
         let model = harness.model
-        model.pauseThreshold = 0.05
+        model.pauseThreshold = 30
 
         await model.setVoiceMode(true)
         #expect(model.isVoiceMode)
         #expect(model.voiceLoop.state == .listening(partial: ""))
-        harness.bed.recognizer.hear("Mark that read.", over: 0...1, isFinal: true, alternatives: ["Mark that red."])
+        harness.bed.recognizer.hear(period, over: 0...1, isFinal: true)
+        try #require(await eventually { model.voiceLoop.state == .listening(partial: ".") })
+        model.pauseThreshold = 0.05
+        try #require(await eventually { model.voiceLoop.state == .listening(partial: "") })
 
+        harness.bed.recognizer.hear("Mark that read.", over: 2...3, isFinal: true, alternatives: ["Mark that red."])
         #expect(await eventually {
-            harness.fake.requests.last == .sendText(chatID: 1, text: "🎙️ Mark that read. (alt: Mark that red.)")
+            harness.fake.requests.filter { if case .sendText = $0 { true } else { false } }
+                == [.sendText(chatID: 1, text: "🎙️ Mark that read. (alt: Mark that red.)")]
         })
     }
 
