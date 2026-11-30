@@ -66,6 +66,17 @@ extension Trait where Self == OneVoiceLoopAtATime {
 /// What the speaker plays for one sentence from `FakeKokoro`, at 48 kHz.
 private let fakeSentenceFrames = Int(FakeKokoro.secondsPerSentence * 48_000)
 
+/// The reported Telegram reply and the two synthesis requests it should produce.
+private enum TelegramReplyFixture {
+    static let reply = "Done: started catalyst-toolkit-test (codex, allume-ios) for testPencilMenuPlusOpensChooserAndXIBButtonsToggleAndDelete, with the CI junit path. Told code-coverage that its sub agents must signal completion when ready for your review and merge."
+    // The English dictionary has "Ci" (loaded as "ci") and no entry for XIB.
+    static let dictionary: Set<String> = ["ci"]
+    static let sentences = [
+        "Done: started catalyst toolkit test (codex, allume ios) for test Pencil Menu Plus Opens Chooser And X eye B Buttons Toggle And Delete, with the CI junit path.",
+        "Told code coverage that its sub agents must signal completion when ready for your review and merge.",
+    ]
+}
+
 /// The placeholder numbered `number` (see `PhoneticPlaceholders`): in lowercase, as Kokoro is
 /// given its phonemes, or with a `capital`, as a message holds it for a word that has one. A loop
 /// gives them out from 0, in the order it first meets each word and phonemes.
@@ -159,6 +170,17 @@ struct KokoroSpeakingTests {
             "It costs twenty dollars, up five percent.",
             "Meet me at ten thirty on the third.",
         ])
+    }
+
+    @Test func telegramReplyIsSentToKokoroWithItsIdentifiersSplit() async throws {
+        let bed = VoiceTestBed()
+        bed.kokoro.dictionary = TelegramReplyFixture.dictionary
+        let loop = try await loopSpeakingWithKokoro(on: bed)
+        defer { loop.stop() }
+
+        _ = await framesPlayed(saying: TelegramReplyFixture.reply, by: loop, on: bed)
+
+        #expect(bed.kokoro.requests.map(\.text) == TelegramReplyFixture.sentences)
     }
 
     @Test func kokoroIsGivenAcronymsItsDictionaryLacksSpelledOut() async throws {
@@ -1601,6 +1623,19 @@ struct KokoroCancellingTests {
 // MARK: - Pieces
 
 @Suite struct KokoroSentenceTests {
+    @Test func kokoroReceivesTheWordsOfIdentifiersInATelegramReply() {
+        let text = PronunciationReplacer([]).replaced(in: SpokenText.speakable(TelegramReplyFixture.reply))
+        let kokoro = KokoroText(dictionaryWords: TelegramReplyFixture.dictionary)
+
+        #expect(KokoroText.sentences(in: text).map(kokoro.spoken) == TelegramReplyFixture.sentences)
+    }
+
+    @Test func lowerCamelCaseSplitsUnlessTheDictionaryHasTheWord() {
+        let kokoro = KokoroText(dictionaryWords: ["youtube"])
+        #expect(kokoro.spoken("openMenu on youTube while youTubing") == "open Menu on youTube while youTubing")
+        #expect(KokoroText(dictionaryWords: []).spoken("openXIBMenu") == "open XIB Menu")
+    }
+
     @Test func aMessageIsSplitIntoItsSentences() {
         #expect(KokoroText.sentences(in: "Hello there. How are you? I'm fine!") == ["Hello there.", "How are you?", "I'm fine!"])
     }

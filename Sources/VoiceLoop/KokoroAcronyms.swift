@@ -106,7 +106,7 @@ struct KokoroAcronyms {
 
     /// Whether KokoroTTS reads `word` (lowercase) from its dictionary: it is there, or it is a
     /// word there with an "s", "ed" or "ing" ending, which KokoroTTS takes off to look it up.
-    private func isKnown(_ word: String) -> Bool {
+    func isKnown(_ word: String) -> Bool {
         if dictionaryWords.contains(word) { return true }
         return Self.stems(of: word).contains { dictionaryWords.contains($0) }
     }

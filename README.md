@@ -597,8 +597,9 @@ letter at a time (`KokoroAcronyms`). An acronym the dictionary has as a word
 System voices get the text as written, but for compound words and dashes,
 which every voice has changed. Compound words are split into their words
 (`CompoundWords`), so "CorpusGraph" is said as "Corpus Graph" and "URLSession"
-as "URL Session". Only a word that starts with a capital is split, so "iPhone"
-and "macOS" stay as they are. Hyphens, en dashes and em dashes are spaces
+as "URL Session". System voices split only words that start with a capital.
+Kokoro also splits an unfamiliar lower camel case identifier such as
+`testPencilMenu` into "test Pencil Menu". Hyphens, en dashes and em dashes are spaces
 (`SpokenDashes`), so a voice pauses a moment at each: "well-known" is said as
 "well known". A lone hyphen or en dash next to a number ("-5", "1-5", "-$20",
 "$80k–$120k") stays, since it may be a minus sign, a range or a phone number,

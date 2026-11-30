@@ -10,9 +10,10 @@ import Foundation
 /// that ends the word makes the capitals before it plural, not a word of its own: "APIs" stays,
 /// and "MyAPIs" is "My APIs".
 ///
-/// Only a word that starts with a capital is split: "iPhone", "macOS" and "eBay" stay as they
-/// are, as do words in capitals ("NASA") and ordinary words. So does a word that would leave a
-/// letter by itself, which is more likely an abbreviation than words: "PhD", "GHz", "OAuth",
+/// By default only a word that starts with a capital is split. Kokoro also splits lower camel
+/// case when its dictionary lacks the word. Words in capitals ("NASA") and ordinary words stay
+/// whole. So does a word that would leave a letter by itself, which is more likely an
+/// abbreviation than words: "PhD", "GHz", "OAuth",
 /// "LaTeX". So does the plural of a short one: a letter and the "s" that ends the word, after
 /// pieces of two letters at most, as in "PhDs" and "NaNs", but not "SaveAs". A word with a letter
 /// or digit outside ASCII stays as it is too.
@@ -21,16 +22,21 @@ import Foundation
 /// a compound as it is written.
 enum CompoundWords {
     /// `text` with its compound words split into their words, a space between.
-    static func split(_ text: String) -> String {
+    static func split(
+        _ text: String,
+        includingLowercaseWordsWhere include: (Substring) -> Bool = { _ in false }
+    ) -> String {
         text.replacing(#/[\p{L}\p{N}]+/#) { match in
-            words(in: match.output).joined(separator: " ")
+            let word = match.output
+            guard word.allSatisfy(\.isASCII), word.contains(where: \.isUppercase), let first = word.first,
+                  first.isUppercase || (first.isLowercase && include(word)) else { return String(word) }
+            return words(in: word).joined(separator: " ")
         }
     }
 
     /// The words `word` is made of: just itself, unless it is a compound.
     private static func words(in word: Substring) -> [String] {
         let letters = Array(word)
-        guard letters.first?.isUppercase == true, letters.allSatisfy(\.isASCII) else { return [String(word)] }
         var words: [String] = []
         var start = 0
         for index in letters.indices.dropFirst() where startsWord(at: index, in: letters) {

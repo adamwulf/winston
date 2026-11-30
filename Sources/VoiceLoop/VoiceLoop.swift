@@ -2039,12 +2039,12 @@ public final class VoiceLoop {
         let sentences = KokoroText.sentences(in: text)
         let speed = KokoroSpeed.speed(forRate: speechRate)
         let engine = kokoroModel.engine
-        let acronyms = KokoroAcronyms(dictionaryWords: kokoroModel.dictionaryWords)
+        let dictionaryWords = kokoroModel.dictionaryWords
         return Task {
             // Kokoro can't pronounce digits, or acronyms its dictionary doesn't have. Only its
             // text is changed: the system voice gets the sentences as written, and splits their
             // compound words and spaces their dashes itself.
-            let numbers = KokoroNumbers()
+            let kokoroText = KokoroText(dictionaryWords: dictionaryWords)
             for (index, sentence) in sentences.enumerated() {
                 guard !Task.isCancelled else { return }
                 guard kokoroModel.state == .ready else {
@@ -2054,13 +2054,7 @@ public final class VoiceLoop {
                 }
                 let samples: [Float]
                 do {
-                    // Compound words split and dashes spaced, as every voice has them, then
-                    // numbers: their rules read the words around them as written, and the
-                    // dashes next to numbers, which stay for them. All four leave placeholders as
-                    // they are.
-                    let spoken = acronyms.spelledOut(
-                        numbers.spelledOut(SpokenDashes.spaced(CompoundWords.split(sentence)))
-                    )
+                    let spoken = kokoroText.spoken(sentence)
                     // Read as the sentence starts: placeholders are only ever added, never
                     // changed, so those queued with it are all there.
                     samples = try await engine.synthesize(

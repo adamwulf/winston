@@ -544,8 +544,24 @@ enum KokoroCatalog {
     }
 }
 
-/// How a message is cut up for Kokoro.
-enum KokoroText {
+/// Splits a message into sentences and prepares each sentence for Kokoro.
+struct KokoroText {
+    private let numbers = KokoroNumbers()
+    private let acronyms: KokoroAcronyms
+
+    init(dictionaryWords: Set<String>) {
+        acronyms = KokoroAcronyms(dictionaryWords: dictionaryWords)
+    }
+
+    /// The text sent to the engine for one sentence.
+    func spoken(_ sentence: String) -> String {
+        let words = CompoundWords.split(sentence, includingLowercaseWordsWhere: { word in
+            !acronyms.isKnown(word.lowercased())
+        })
+        let expanded = numbers.spelledOut(SpokenDashes.spaced(words))
+        return acronyms.spelledOut(expanded)
+    }
+
     /// `text`'s sentences, in order, one line at a time: Kokoro renders a sentence at a time, so
     /// the first can start playing while the rest are rendered. Lines without punctuation, such
     /// as list items, are sentences of their own.
