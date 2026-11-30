@@ -235,7 +235,8 @@ public final class VoiceLoop {
         shiftedReplyWasCutOff ? SpeechOutput.cutOffPitchShiftTail : SpeechOutput.pitchShiftTail
     }
 
-    /// One element per finished utterance. Iterate it from one long-lived task (for example
+    /// Finished utterances, skipping empty transcripts and lone periods after trimming whitespace.
+    /// Iterate it from one long-lived task (for example
     /// the app model): it has a single consumer, and cancelling that iteration ends the
     /// stream for good.
     @ObservationIgnored public let utterances: AsyncStream<Utterance>

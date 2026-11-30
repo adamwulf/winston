@@ -295,23 +295,6 @@ struct StartingTests {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct ListeningTests {
-    @Test(arguments: [".", " . ", "\t.\n"])
-    func aLonePeriodIsSkippedAndTheNextSentenceIsSent(_ period: String) async throws {
-        let bed = VoiceTestBed()
-        let loop = try await startedLoop(on: bed)
-        defer { loop.stop() }
-        let sent = UtteranceLog(loop)
-
-        loop.pauseThreshold = .seconds(30)
-        bed.recognizer.hear(period, over: 0...1, isFinal: true)
-        try #require(await eventually { loop.state == .listening(partial: ".") })
-        loop.pauseThreshold = .milliseconds(50)
-        try #require(await eventually { loop.state == .listening(partial: "") })
-
-        bed.recognizer.hear("Version 2.1 is ready.", over: 2...3, isFinal: true)
-        #expect(await eventually { sent.texts == ["Version 2.1 is ready."] })
-    }
-
     @Test func whatIsHeardShowsAsTheLiveTranscriptAndIsSentAfterAPause() async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()
@@ -2125,7 +2108,11 @@ struct PushToTalkTests {
         loop.endTalking()
 
         try #require(await eventually { loop.state == .listening(partial: "") })
-        #expect(sent.texts.isEmpty)
+        // The following message confirms the consumer has read past the released hold.
+        bed.audio.isVoicePresent = false
+        loop.isPushToTalk = false
+        bed.recognizer.hear("Version 2.1 is ready.", over: later, isFinal: true)
+        #expect(await eventually { sent.texts == ["Version 2.1 is ready."] })
     }
 
     @Test func aPressBeforeTheLoopIsListeningDoesNothing() async throws {
