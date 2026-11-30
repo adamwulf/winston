@@ -188,10 +188,10 @@ struct KokoroSpeakingTests {
         let loop = try await loopSpeakingWithKokoro(on: bed)
         defer { loop.stop() }
 
-        _ = await framesPlayed(saying: "Open file.2 and 2.md. Use v2.5.", by: loop, on: bed)
+        _ = await framesPlayed(saying: "Open file.2 and 2.md. Use v2.5 at 10:00 a.m.", by: loop, on: bed)
         #expect(bed.kokoro.requests.map(\.text) == [
             "Open file dot two and two dot md.",
-            "Use v two point five.",
+            "Use v two point five at ten a dot m.",
         ])
     }
 
@@ -1655,6 +1655,7 @@ struct KokoroCancellingTests {
     @Test func dotsInsideNamesAreSpoken() {
         #expect(KokoroText.expandingDots(in: "AGENTS.md file.name.txt a.b.c file.2 2.md")
                 == "AGENTS dot md file dot name dot txt a dot b dot c file dot 2 2 dot md")
+        #expect(KokoroText.expandingDots(in: "file.٢ file.²") == "file dot ٢ file.²")
     }
 
     @Test func decimalsAndPunctuationKeepTheirPeriods() {

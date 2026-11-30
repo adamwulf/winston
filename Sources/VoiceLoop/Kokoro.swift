@@ -594,7 +594,7 @@ struct KokoroText {
     }
 
     // Match the left character and period, leaving the next character available for "a.b.c".
-    private static var nameDot: Regex<Substring> { #/\p{L}\.(?=[\p{L}\d])|\d\.(?=\p{L})/# }
+    private static var nameDot: Regex<Substring> { #/\p{L}\.(?=[\p{L}\p{Nd}])|\p{Nd}\.(?=\p{L})/# }
 
     static func expandingDots(in text: String) -> String {
         text.replacing(nameDot) { $0.output.dropLast() + " dot " }
