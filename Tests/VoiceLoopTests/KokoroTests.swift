@@ -1632,7 +1632,7 @@ struct KokoroCancellingTests {
 
     @Test func lowerCamelCaseSplitsUnlessTheDictionaryHasTheWord() {
         let kokoro = KokoroText(dictionaryWords: ["youtube"])
-        #expect(kokoro.spoken("openMenu on youTube") == "open Menu on youTube")
+        #expect(kokoro.spoken("openMenu on youTube while youTubing") == "open Menu on youTube while youTubing")
         #expect(KokoroText(dictionaryWords: []).spoken("openXIBMenu") == "open XIB Menu")
     }
 
