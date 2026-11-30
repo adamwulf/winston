@@ -82,11 +82,16 @@ import Testing
 
     @Test func singleCapitalsAndOrdinaryWordsStay() {
         #expect(say("A plan, plan B, and I think so.") == "A plan, plan B, and I think so.")
-        #expect(say("a PhD") == "a PhD")
+        #expect(say("a PhD, two PhDs") == "a PhD, two PhDs")
     }
 
     @Test func capitalizedWordsInAnIdentifierAreSeparated() {
         #expect(say("VoiceLoop on GitHub") == "Voice Loop on Git Hub")
+    }
+
+    @Test func aMixedCaseNameKeepsItsDictionaryPronunciation() {
+        let acronyms = KokoroAcronyms(dictionaryWords: ["mcdonald"])
+        #expect(acronyms.spelledOut("McDonald's testMenu") == "McDonald's test Menu")
     }
 
     @Test func aWordWithAnyOtherApostropheStays() {

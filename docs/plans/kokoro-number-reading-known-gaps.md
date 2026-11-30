@@ -38,10 +38,6 @@ are probably dropped. Each fix would go in `KokoroNumbers`, with a case in
 
 ## Other known gaps
 
-- **Hyphenated words without digits.** The pinned phonemizer drops a hyphen
-  without adding a space, so "a three-step plan" or "well-known" may run the two
-  words together. `KokoroNumbers` handles hyphens next to digits only. Possible
-  fix: turn a hyphen between two letters into a space for Kokoro.
 - **British voices use American pronunciation.** `KokoroTTS.fromPretrained`
   loads only the US English dictionaries, so the `b*` voices have a British
   timbre but American pronunciation. This needs an upstream change, or loading

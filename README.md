@@ -592,6 +592,8 @@ doesn't have as if it were a word ("API" as "ay"), so the text Kokoro is given
 has numbers written as words (`KokoroNumbers`) and those acronyms spelled out a
 letter at a time (`KokoroAcronyms`). An acronym the dictionary has as a word
 ("NASA"), or a word in capitals for emphasis ("NOT"), stays as it is.
+Kokoro also gets spaces between words in identifiers such as `testPencilMenu`
+("test Pencil Menu") and `catalyst-toolkit-test` ("catalyst toolkit test").
 `LiveKokoro` reads the dictionary's words from the loaded model's folder:
 `us_gold.json` and `us_silver.json`, the same files in both repositories.
 System voices get the text as written, but for compound words and dashes,

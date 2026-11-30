@@ -5,7 +5,7 @@ import Foundation
 /// spelling, so "API" comes out as "ay", "PR" as "parister" and "HTTP" as "t". System voices read
 /// acronyms themselves and get the text as it is.
 ///
-/// Capitalized words inside an identifier are separated ("testMenu" becomes "test Menu").
+/// Capitalized words inside an unfamiliar identifier are separated ("testMenu" becomes "test Menu").
 /// A run of two or more capitals is an acronym, inside a word too: "SwiftUI" is "Swift U eye",
 /// "macOS" "mac O S", and "URLSession" "U R L Session", the run's last capital starting the word
 /// after it. An "s" after it that ends the word makes it plural, and so does an "'s", which sounds
@@ -35,7 +35,8 @@ struct KokoroAcronyms {
 
     /// A word with any acronyms in it spelled out.
     private func spoken(_ word: Substring) -> String {
-        guard word.allSatisfy({ $0.isASCII || Self.isApostrophe($0) }) else { return String(word) }
+        guard word.contains(where: \.isUppercase),
+              word.allSatisfy({ $0.isASCII || Self.isApostrophe($0) }) else { return String(word) }
         guard let apostrophe = word.firstIndex(where: Self.isApostrophe) else {
             return spoken(word, possessive: nil)
         }
@@ -52,11 +53,13 @@ struct KokoroAcronyms {
         var rest = ""
         var possessive = possessive
         var index = word.startIndex
+        let splitCapitalizedWords = !isKnown(word.lowercased())
         while index < word.endIndex {
             let runEnd = word[index...].firstIndex { !$0.isUppercase } ?? word.endIndex
             guard word.distance(from: index, to: runEnd) >= 2 else {
-                // A single capital followed by lowercase starts the next word in "testMenu".
-                if index < runEnd, runEnd < word.endIndex, !rest.isEmpty {
+                // Split "testMenu" at M. Keep dictionary names ("McDonald") and a trailing
+                // initial with its plural ("PhDs") together.
+                if splitCapitalizedWords, !rest.isEmpty, index < runEnd, runEnd < word.endIndex, word[runEnd...] != "s" {
                     parts.append(rest)
                     rest = ""
                 }
