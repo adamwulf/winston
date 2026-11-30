@@ -1630,9 +1630,10 @@ struct KokoroCancellingTests {
         #expect(KokoroText.sentences(in: text).map(kokoro.spoken) == TelegramReplyFixture.sentences)
     }
 
-    @Test func splittingHyphenatedNamesKeepsNumericRangesAndNumberWords() {
-        let kokoro = KokoroText(dictionaryWords: [])
-        #expect(kokoro.spoken("test-suite ran 21-25 tests.") == "test suite ran twenty-one to twenty-five tests.")
+    @Test func lowerCamelCaseSplitsUnlessTheDictionaryHasTheWord() {
+        let kokoro = KokoroText(dictionaryWords: ["youtube"])
+        #expect(kokoro.spoken("openMenu on youTube") == "open Menu on youTube")
+        #expect(KokoroText(dictionaryWords: []).spoken("openXIBMenu") == "open XIB Menu")
     }
 
     @Test func aMessageIsSplitIntoItsSentences() {

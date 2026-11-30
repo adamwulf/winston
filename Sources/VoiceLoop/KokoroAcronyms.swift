@@ -5,7 +5,6 @@ import Foundation
 /// spelling, so "API" comes out as "ay", "PR" as "parister" and "HTTP" as "t". System voices read
 /// acronyms themselves and get the text as it is.
 ///
-/// Capitalized words inside an unfamiliar identifier are separated ("testMenu" becomes "test Menu").
 /// A run of two or more capitals is an acronym, inside a word too: "SwiftUI" is "Swift U eye",
 /// "macOS" "mac O S", and "URLSession" "U R L Session", the run's last capital starting the word
 /// after it. An "s" after it that ends the word makes it plural, and so does an "'s", which sounds
@@ -27,6 +26,7 @@ struct KokoroAcronyms {
 
     /// `text` with its acronyms spelled out.
     func spelledOut(_ text: String) -> String {
+        guard !dictionaryWords.isEmpty else { return text }
         // Letters, with any apostrophes between them.
         return text.replacing(#/\p{L}+(?:['’]\p{L}+)*/#) { match in
             spoken(match.output)
@@ -35,8 +35,7 @@ struct KokoroAcronyms {
 
     /// A word with any acronyms in it spelled out.
     private func spoken(_ word: Substring) -> String {
-        guard word.contains(where: \.isUppercase),
-              word.allSatisfy({ $0.isASCII || Self.isApostrophe($0) }) else { return String(word) }
+        guard word.allSatisfy({ $0.isASCII || Self.isApostrophe($0) }) else { return String(word) }
         guard let apostrophe = word.firstIndex(where: Self.isApostrophe) else {
             return spoken(word, possessive: nil)
         }
@@ -53,16 +52,9 @@ struct KokoroAcronyms {
         var rest = ""
         var possessive = possessive
         var index = word.startIndex
-        let splitCapitalizedWords = !isKnown(word.lowercased())
         while index < word.endIndex {
             let runEnd = word[index...].firstIndex { !$0.isUppercase } ?? word.endIndex
             guard word.distance(from: index, to: runEnd) >= 2 else {
-                // Split "testMenu" at M. Keep dictionary names ("McDonald") and a trailing
-                // initial with its plural ("PhDs") together.
-                if splitCapitalizedWords, !rest.isEmpty, index < runEnd, runEnd < word.endIndex, word[runEnd...] != "s" {
-                    parts.append(rest)
-                    rest = ""
-                }
                 rest.append(word[index])
                 index = word.index(after: index)
                 continue
@@ -102,7 +94,6 @@ struct KokoroAcronyms {
     /// `letters`, all capitals, spelled out, or nil to say them as the word the dictionary has.
     /// `plural` adds an "s" to the last letter's name.
     private func spelled(_ letters: Substring, plural: Bool) -> String? {
-        guard !dictionaryWords.isEmpty else { return nil }
         if letters.count >= 2, !Self.alwaysSpelled.contains(String(letters)), isKnown(letters.lowercased()) {
             return nil
         }

@@ -35,7 +35,7 @@ import Testing
     }
 
     @Test func aPossessiveStaysWhenTheWordDoesNotEndInAnAcronymToSpellOut() {
-        #expect(say("GitHub's, NASA's and URLSession's") == "Git Hub's, NASA's and U R L Session's")
+        #expect(say("GitHub's, NASA's and URLSession's") == "GitHub's, NASA's and U R L Session's")
         #expect(say("It's") == "It's")
     }
 
@@ -82,16 +82,7 @@ import Testing
 
     @Test func singleCapitalsAndOrdinaryWordsStay() {
         #expect(say("A plan, plan B, and I think so.") == "A plan, plan B, and I think so.")
-        #expect(say("a PhD, two PhDs") == "a PhD, two PhDs")
-    }
-
-    @Test func capitalizedWordsInAnIdentifierAreSeparated() {
-        #expect(say("VoiceLoop on GitHub") == "Voice Loop on Git Hub")
-    }
-
-    @Test func aMixedCaseNameKeepsItsDictionaryPronunciation() {
-        let acronyms = KokoroAcronyms(dictionaryWords: ["mcdonald"])
-        #expect(acronyms.spelledOut("McDonald's testMenu") == "McDonald's test Menu")
+        #expect(say("VoiceLoop on GitHub, a PhD") == "VoiceLoop on GitHub, a PhD")
     }
 
     @Test func aWordWithAnyOtherApostropheStays() {
@@ -105,8 +96,6 @@ import Testing
     }
 
     @Test func withoutTheDictionaryNothingIsSpelledOut() {
-        let withoutDictionary = KokoroAcronyms(dictionaryWords: [])
-        #expect(withoutDictionary.spelledOut("The API is NOT up.") == "The API is NOT up.")
-        #expect(withoutDictionary.spelledOut("parseXIBButtonsAndDelete") == "parse XIB Buttons And Delete")
+        #expect(KokoroAcronyms(dictionaryWords: []).spelledOut("The API is NOT up.") == "The API is NOT up.")
     }
 }

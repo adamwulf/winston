@@ -592,15 +592,14 @@ doesn't have as if it were a word ("API" as "ay"), so the text Kokoro is given
 has numbers written as words (`KokoroNumbers`) and those acronyms spelled out a
 letter at a time (`KokoroAcronyms`). An acronym the dictionary has as a word
 ("NASA"), or a word in capitals for emphasis ("NOT"), stays as it is.
-Kokoro also gets spaces between words in identifiers such as `testPencilMenu`
-("test Pencil Menu") and `catalyst-toolkit-test` ("catalyst toolkit test").
 `LiveKokoro` reads the dictionary's words from the loaded model's folder:
 `us_gold.json` and `us_silver.json`, the same files in both repositories.
 System voices get the text as written, but for compound words and dashes,
 which every voice has changed. Compound words are split into their words
 (`CompoundWords`), so "CorpusGraph" is said as "Corpus Graph" and "URLSession"
-as "URL Session". Only a word that starts with a capital is split, so "iPhone"
-and "macOS" stay as they are. Hyphens, en dashes and em dashes are spaces
+as "URL Session". System voices split only words that start with a capital.
+Kokoro also splits an unfamiliar lower camel case identifier such as
+`testPencilMenu` into "test Pencil Menu". Hyphens, en dashes and em dashes are spaces
 (`SpokenDashes`), so a voice pauses a moment at each: "well-known" is said as
 "well known". A lone hyphen or en dash next to a number ("-5", "1-5", "-$20",
 "$80k–$120k") stays, since it may be a minus sign, a range or a phone number,

@@ -547,16 +547,19 @@ enum KokoroCatalog {
 /// Splits a message into sentences and prepares each sentence for Kokoro.
 struct KokoroText {
     private let numbers = KokoroNumbers()
-    private let acronyms: KokoroAcronyms
+    private let dictionaryWords: Set<String>
 
     init(dictionaryWords: Set<String>) {
-        acronyms = KokoroAcronyms(dictionaryWords: dictionaryWords)
+        self.dictionaryWords = dictionaryWords
     }
 
     /// The text sent to the engine for one sentence.
     func spoken(_ sentence: String) -> String {
-        let words = SpokenDashes.spaced(CompoundWords.split(sentence))
-        return acronyms.spelledOut(numbers.spelledOut(words))
+        let words = CompoundWords.split(sentence, includingLowercaseWordsWhere: { word in
+            !dictionaryWords.contains(word.lowercased())
+        })
+        let expanded = numbers.spelledOut(SpokenDashes.spaced(words))
+        return KokoroAcronyms(dictionaryWords: dictionaryWords).spelledOut(expanded)
     }
 
     /// `text`'s sentences, in order, one line at a time: Kokoro renders a sentence at a time, so
