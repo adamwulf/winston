@@ -188,9 +188,9 @@ struct KokoroSpeakingTests {
         let loop = try await loopSpeakingWithKokoro(on: bed)
         defer { loop.stop() }
 
-        _ = await framesPlayed(saying: "Open file.2 and 2.md. Use v2.5 at 10:00 a.m.", by: loop, on: bed)
+        _ = await framesPlayed(saying: "Open old-SourceFile.2 and 2.md. Use v2.5 at 10:00 a.m.", by: loop, on: bed)
         #expect(bed.kokoro.requests.map(\.text) == [
-            "Open file dot two and two dot md.",
+            "Open old Source File dot two and two dot md.",
             "Use v two point five at ten a dot m.",
         ])
     }
