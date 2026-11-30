@@ -183,6 +183,18 @@ struct KokoroSpeakingTests {
         #expect(bed.kokoro.requests.map(\.text) == TelegramReplyFixture.sentences)
     }
 
+    @Test func kokoroSaysNameDotsBeforeSpellingOutNumbers() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await loopSpeakingWithKokoro(on: bed)
+        defer { loop.stop() }
+
+        _ = await framesPlayed(saying: "Open old-SourceFile.2 and 2.md. Use v2.5 at 10:00 a.m.", by: loop, on: bed)
+        #expect(bed.kokoro.requests.map(\.text) == [
+            "Open old Source File dot two and two dot md.",
+            "Use v two point five at ten a dot m.",
+        ])
+    }
+
     @Test func kokoroIsGivenAcronymsItsDictionaryLacksSpelledOut() async throws {
         let bed = VoiceTestBed()
         bed.kokoro.dictionary = ["not", "nasa"]
@@ -1638,6 +1650,23 @@ struct KokoroCancellingTests {
 
     @Test func aMessageIsSplitIntoItsSentences() {
         #expect(KokoroText.sentences(in: "Hello there. How are you? I'm fine!") == ["Hello there.", "How are you?", "I'm fine!"])
+    }
+
+    @Test func dotsInsideNamesAreSpoken() {
+        #expect(KokoroText.expandingDots(in: "AGENTS.md file.name.txt a.b.c file.2 2.md")
+                == "AGENTS dot md file dot name dot txt a dot b dot c file dot 2 2 dot md")
+        #expect(KokoroText.expandingDots(in: "file.٢ file.²") == "file dot ٢ file.²")
+    }
+
+    @Test func decimalsAndPunctuationKeepTheirPeriods() {
+        let text = "2.5 3.14 1.0 v2.5. Next .word .5 word... done."
+        #expect(KokoroText.expandingDots(in: text) == text)
+    }
+
+    @Test func aDotInsideANameKeepsItsNeighborsInOneSentence() {
+        #expect(KokoroText.sentences(in: "Open file.中文. Done.").map(KokoroText.expandingDots) == [
+            "Open file dot 中文.", "Done.",
+        ])
     }
 
     @Test func eachLineIsASentenceEvenWithoutPunctuation() {

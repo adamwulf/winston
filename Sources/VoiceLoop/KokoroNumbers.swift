@@ -288,7 +288,9 @@ struct KokoroNumbers {
         let hourWords = cardinal(hours)
         if minutes == 0 {
             let meridiem = following.drop { $0 == " " }.lowercased()
+            // Dotted meridiems enter number handling as "a dot m" or "p dot m".
             let isMeridiem = ["am", "pm", "a.m", "p.m"].contains { meridiem.hasPrefix($0) }
+                || meridiem.starts(with: #/[ap] dot m\b/#)
             return isMeridiem ? hourWords : hourWords + " o'clock"
         }
         if minutes < 10 {

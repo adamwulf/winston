@@ -34,7 +34,6 @@ are probably dropped. Each fix would go in `KokoroNumbers`, with a case in
 | `5-10m` | five to ten m | five to ten meters, or million | Ambiguous: decided to leave it without money. Revisit if bots use it. |
 | `5-10K`, `4K screen` | five to ten K | five to ten thousand (but "4K screen" stays "four K") | Ambiguous: decided that uppercase K stays a letter without money. |
 | `$-5` | $-five | minus five dollars | Read a sign after the currency symbol. Decided to skip. |
-| `file.25` | file.twenty-five | file dot twenty-five | Rare. Read `.` between a word and digits as "dot". |
 
 ## Other known gaps
 
