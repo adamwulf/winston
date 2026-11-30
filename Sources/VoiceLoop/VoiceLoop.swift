@@ -1101,22 +1101,25 @@ public final class VoiceLoop {
             return
         }
         guard pauseDetector.isComplete(at: .now) else { return }
-        // For the timeline log, before they are cleared.
-        let words = transcript.wordCount
-        let pause = pauseDetector
-        let utterance = transcript.take()
+        yieldUtterance()
         pauseDetector.reset()
-        if !utterance.text.isEmpty {
-            pipeline?.timeline.utteranceSent(
-                words: words,
-                lastVoice: pause.lastVoice,
-                lastChange: pause.lastChange,
-                endsSentence: PauseDetector.endsSentence(utterance.text)
-            )
-            utteranceContinuation.yield(utterance)
-        }
         updateListeningState()
         speakNextIfIdle()
+    }
+
+    /// Consumes the finished transcript. A lone period from the recognizer has no message to send.
+    private func yieldUtterance(release: (started: ContinuousClock.Instant, trigger: String)? = nil) {
+        let words = transcript.wordCount
+        let utterance = transcript.take()
+        guard !utterance.text.isEmpty, utterance.text != "." else { return }
+        pipeline?.timeline.utteranceSent(
+            words: words,
+            lastVoice: pauseDetector.lastVoice,
+            lastChange: pauseDetector.lastChange,
+            endsSentence: PauseDetector.endsSentence(utterance.text),
+            release: release
+        )
+        utteranceContinuation.yield(utterance)
     }
 
     /// Lets the echo log take the microphone's readings, and write its level line if one is due.
@@ -1216,22 +1219,11 @@ public final class VoiceLoop {
     private func yieldHeldUtterance(trigger: String) {
         guard let release else { return }
         endRelease()
-        let words = transcript.wordCount
-        let utterance = transcript.take()
+        yieldUtterance(release: (release.started, trigger))
         // Timed out before the tap reached the end: everything fed so far was the hold's.
         let end = release.end ?? pipeline?.fedAudio.time ?? .zero
         transcript.consume(through: end)
         transcript.close(at: end)
-        if !utterance.text.isEmpty {
-            pipeline?.timeline.utteranceSent(
-                words: words,
-                lastVoice: pauseDetector.lastVoice,
-                lastChange: pauseDetector.lastChange,
-                endsSentence: PauseDetector.endsSentence(utterance.text),
-                release: (started: release.started, trigger: trigger)
-            )
-            utteranceContinuation.yield(utterance)
-        }
     }
 
     /// Forgets the released hold, if any, and stops finalizing it.
