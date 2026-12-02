@@ -13,11 +13,6 @@ CURRENT_PROJECT_VERSION = 1
 PUSH_ENVIRONMENT = production
 PUSH_ENVIRONMENT[config=Debug] = development
 
-// Push is off: the App ID doesn't have Push Notifications yet, so no profile carries
-// aps-environment and App Store export fails. Config/iOS.entitlements, which the iOS app
-// signs in for its App Group, leaves that entitlement out. To turn push on, follow
-// plans/enable-push.md.
-
 // Telegram API credentials from https://my.telegram.org (API development tools).
 // Real values go in Secrets.xcconfig, which is gitignored. Copy Secrets.example.xcconfig to start.
 // Xcode Cloud writes it from its TG_API_ID / TG_API_HASH environment variables (ci_post_clone.sh).

@@ -227,7 +227,7 @@ and `PronunciationSyncStore` to the table of test seams.
   the other entitlements from the `ENABLE_*` settings, because this is the first time it
   signs in an entitlements file.
 - After step 3, export both archives with `-exportArchive` and `method` =
-  `app-store-connect`, as in `plans/enable-push.md` step 5. That export is the step that
+  `app-store-connect`, as in `plans/enable-push.md`. That export is the step that
   failed for push even though the archive succeeded. On the first Xcode Cloud build after
   step 3, check that "Exporting for App Store Distribution" passes for both platforms.
 - On a Mac and an iPhone signed in to the same Apple Account: add, edit and remove an entry on
