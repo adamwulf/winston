@@ -1601,7 +1601,8 @@ public final class VoiceLoop {
         }
     }
 
-    private func handleInterruption(_ event: InterruptionEvent?) {
+    // Package tests can interrupt a single loop without posting to every loop in the process.
+    package func handleInterruption(_ event: InterruptionEvent?) {
         let (message, shouldResume): (String, String) = switch event {
         case .began: ("audio session interruption began", "n/a")
         case .ended(let shouldResume): ("audio session interruption ended", "\(shouldResume)")
@@ -2318,7 +2319,7 @@ public enum VoiceLoopError: Error, Sendable, Equatable {
 #if os(iOS)
 /// The parts of an `AVAudioSession` interruption notification the loop and the preview player
 /// act on.
-enum InterruptionEvent: Sendable {
+package enum InterruptionEvent: Sendable {
     case began
     case ended(shouldResume: Bool)
 

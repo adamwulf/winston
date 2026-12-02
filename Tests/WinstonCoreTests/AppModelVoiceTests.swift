@@ -37,6 +37,57 @@ struct VoiceModeTests {
         #expect(harness.model.voiceLoop.state == .listening(partial: ""))
         #expect(harness.model.errorMessage == nil)
     }
+
+    @Test func voiceShortcutWaitsForTheSceneToReactivateBeforeRetrying() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        var sceneIsReady = true
+        harness.bed.whenRecognizerStarts = { sceneIsReady = false }
+        harness.bed.recognizerStartError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode { sceneIsReady }
+        #expect(harness.bed.recognizers.count == 1)
+        #expect(!model.isVoiceMode)
+        try #require(model.canStartRequestedVoiceMode)
+
+        harness.bed.whenRecognizerStarts = {}
+        sceneIsReady = true
+        await model.startRequestedVoiceMode { sceneIsReady }
+        #expect(model.voiceLoop.hasRunningPipeline)
+    }
+
+    @Test func voiceShortcutTakesOverAManualStartWhenSiriOwnsAudio() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.bed.whenRecognizerStarts = { #expect(model.requestVoiceMode()) }
+        harness.bed.recognizerStartError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+
+        await model.setVoiceMode(true)
+        try #require(model.canStartRequestedVoiceMode)
+        harness.bed.whenRecognizerStarts = {}
+        await model.startRequestedVoiceMode()
+        #expect(model.voiceLoop.hasRunningPipeline)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test func shortResumableInterruptionDuringShortcutStartupKeepsListening() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.bed.whenRecognizerStarts = { model.voiceLoop.handleInterruption(.began) }
+        try #require(model.requestVoiceMode())
+        let start = Task { await model.startRequestedVoiceMode() }
+        try #require(await eventually { harness.bed.recognizers.first?.isCancelled == true })
+
+        harness.bed.whenRecognizerStarts = {}
+        model.voiceLoop.handleInterruption(.ended(shouldResume: true))
+        await start.value
+        #expect(model.voiceLoop.hasRunningPipeline)
+        #expect(model.errorMessage == nil)
+    }
     #endif
 
     @Test func voiceShortcutWaitsForTheRestoredChatAndStartsListeningOnce() async throws {

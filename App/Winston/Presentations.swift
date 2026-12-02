@@ -10,6 +10,11 @@ final class Presentations {
     var isShowingAlert = false
     var isShowingPicker = false
     var isShowingPushToTalk = false
+    #if os(iOS)
+    // Read by the shortcut again after an audio handoff, when the scene may have changed.
+    var isSceneActive = false
+    var isReadyForVoiceMode: Bool { isSceneActive && !isShowingAny }
+    #endif
     /// The document Quick Look shows, on iOS: one for the whole message list, which presents it,
     /// so a document row scrolling away doesn't lose track of it.
     var previewURL: URL?

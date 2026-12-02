@@ -30,11 +30,14 @@ struct ContentView: View {
         .environment(presentations)
         .onAppear { model.start() }
         #if os(iOS)
+        .onChange(of: scenePhase, initial: true) {
+            presentations.isSceneActive = scenePhase == .active
+        }
         .onChange(of: canOpenVoiceMode, initial: true) {
             guard canOpenVoiceMode else { return }
             Task { @MainActor in
                 guard canOpenVoiceMode else { return }
-                await model.startRequestedVoiceMode()
+                await model.startRequestedVoiceMode { presentations.isReadyForVoiceMode }
             }
         }
         #endif
@@ -76,8 +79,7 @@ struct ContentView: View {
 
     #if os(iOS)
     private var canOpenVoiceMode: Bool {
-        model.canStartRequestedVoiceMode && scenePhase == .active
-            && !presentations.isShowingAny
+        model.canStartRequestedVoiceMode && presentations.isReadyForVoiceMode
     }
     #endif
 }

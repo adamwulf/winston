@@ -59,7 +59,8 @@ public final class AppModel {
     /// A notification tap or Siri request brings the chat back in front of its settings and pickers.
     public var chatOpenCount: Int { notificationOpenCount + voiceModeOpenCount }
     private var voiceModeRequested = false
-    @ObservationIgnored private var isStartingVoiceFromShortcut = false
+    @ObservationIgnored private var shortcutSceneIsReady: (@MainActor () -> Bool)?
+    private var isStartingVoiceFromShortcut: Bool { shortcutSceneIsReady != nil }
     /// Shown inline, so a picker or preview closing cannot swallow a routing error alert.
     public var notificationErrorMessage: String?
     /// The bot chat shown in the chat screen. Persisted; reset to the first chat if it's no longer a bot chat.
@@ -1607,7 +1608,7 @@ public final class AppModel {
         voiceModeOpenCount += 1
         Self.log.notice("voice mode shortcut requested")
         // A second invocation during the same hands-free start is already being served.
-        voiceModeRequested = !(isStartingVoice && isVoiceMode && !voiceLoop.isPushToTalk)
+        voiceModeRequested = !isStartingVoiceFromShortcut
         return true
     }
 
@@ -1622,12 +1623,12 @@ public final class AppModel {
     }
 
     /// The foreground chat calls this after any settings, picker or push-to-talk sheet closes.
-    public func startRequestedVoiceMode() async {
-        guard canStartRequestedVoiceMode else { return }
+    public func startRequestedVoiceMode(whileSceneIsReady isReady: @escaping @MainActor () -> Bool = { true }) async {
+        guard canStartRequestedVoiceMode, isReady() else { return }
         voiceModeRequested = false
         guard !voiceLoop.hasRunningPipeline else { return }
-        isStartingVoiceFromShortcut = true
-        defer { isStartingVoiceFromShortcut = false }
+        shortcutSceneIsReady = isReady
+        defer { shortcutSceneIsReady = nil }
         await setVoiceMode(true)
         if isStartingVoiceFromShortcut && isVoiceMode && !voiceLoop.hasRunningPipeline {
             // An interruption took the audio session before the first start completed. End its
@@ -1640,33 +1641,52 @@ public final class AppModel {
     private func cancelVoiceModeLaunch() {
         voiceModeRequested = false
         if isStartingVoiceFromShortcut && !voiceLoop.hasRunningPipeline {
-            isStartingVoiceFromShortcut = false
+            shortcutSceneIsReady = nil
             if isVoiceMode { leaveVoiceMode() }
         }
     }
 
+    #if os(iOS)
+    private static let handoffRetries = 6
+    private static let handoffRetryInterval = Duration.milliseconds(250)
+
+    private func isAudioHandoffError(_ error: any Error) -> Bool {
+        let error = error as NSError
+        guard error.domain == NSOSStatusErrorDomain,
+              let code = AVAudioSession.ErrorCode(rawValue: error.code) else { return false }
+        return code == .siriIsRecording || code == .insufficientPriority
+    }
     /// Siri can still own the microphone when the chat first becomes active. Retry only that
     /// audio handoff, and only while the original foreground shortcut still wants to listen.
-    private func startVoiceLoop() async throws {
-        #if os(iOS)
-        if isStartingVoiceFromShortcut {
-            for _ in 0..<6 {
-                do {
-                    return try await voiceLoop.start()
-                } catch let error as NSError {
-                    guard error.domain == NSOSStatusErrorDomain,
-                          let code = AVAudioSession.ErrorCode(rawValue: error.code),
-                          code == .siriIsRecording || code == .insufficientPriority,
-                          voiceLoop.state == .off else { throw error }
-                    Self.log.info("waiting for shortcut audio handoff", ["code": error.code])
-                    try await Task.sleep(for: .milliseconds(250))
-                    guard isStartingVoiceFromShortcut else { return }
+    private func startShortcutAudio(whileSceneIsReady sceneIsReady: () -> Bool) async throws {
+        for attempt in 0...Self.handoffRetries {
+            do {
+                try await voiceLoop.start()
+                break
+            } catch {
+                // An interruption during startup leaves the loop waiting for permission to resume.
+                if voiceLoop.state != .off { break }
+                guard isAudioHandoffError(error), attempt < Self.handoffRetries else { throw error }
+                Self.log.info("waiting for shortcut audio handoff", error.logCodes())
+                try await Task.sleep(for: Self.handoffRetryInterval)
+                guard isStartingVoiceFromShortcut, isVoiceMode else { return }
+                guard sceneIsReady() else {
+                    cancelVoiceModeLaunch()
+                    voiceModeRequested = true
+                    return
                 }
             }
         }
-        #endif
-        try await voiceLoop.start()
+
+        // A running pipeline is ready immediately. A briefly interrupted one can resume itself
+        // on iOS's interruption-ended event while this foreground start still owns the handoff.
+        for _ in 0..<Self.handoffRetries {
+            guard isStartingVoiceFromShortcut, isVoiceMode, !voiceLoop.hasRunningPipeline,
+                  voiceLoop.state != .off, sceneIsReady() else { return }
+            try await Task.sleep(for: Self.handoffRetryInterval)
+        }
     }
+    #endif
 
     /// Switches between text and voice mode. Starting voice mode can fail, for example without mic permission.
     /// Turning it on again while already in voice mode resumes a loop that turned itself off.
@@ -1687,13 +1707,29 @@ public final class AppModel {
                 offCount = voiceModeOffCount
                 let startedFromShortcut = isStartingVoiceFromShortcut
                 do {
-                    try await startVoiceLoop()
+                    #if os(iOS)
+                    if let shortcutSceneIsReady {
+                        try await startShortcutAudio(whileSceneIsReady: shortcutSceneIsReady)
+                    } else {
+                        try await voiceLoop.start()
+                    }
+                    #else
+                    try await voiceLoop.start()
+                    #endif
                 } catch {
                     // A newer off-and-on gets its own attempt even if the old start failed.
                     if isVoiceMode && voiceModeOffCount != offCount { continue }
                     // A cancelled Siri request may already be showing another alert. Its
                     // caller handles an interruption that occurred before listening started.
                     if startedFromShortcut && (!isStartingVoiceFromShortcut || voiceLoop.state != .off) { return }
+                    #if os(iOS)
+                    // Siri arrived while a manual mic tap was still starting. Let the pending
+                    // shortcut take over the handoff once the foreground chat is ready.
+                    if voiceModeRequested && !startedFromShortcut && isAudioHandoffError(error) {
+                        isVoiceMode = false
+                        return
+                    }
+                    #endif
                     Self.log.error("starting voice mode failed", error.logContext())
                     voiceLoop.isPushToTalk = false
                     isVoiceMode = false
@@ -1705,7 +1741,7 @@ public final class AppModel {
             if !isVoiceMode { voiceLoop.stop() }
         } else {
             voiceModeRequested = false
-            isStartingVoiceFromShortcut = false
+            shortcutSceneIsReady = nil
             leaveVoiceMode()
         }
     }
