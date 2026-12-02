@@ -1655,6 +1655,7 @@ public final class AppModel {
             // A running loop needs no start. Toggled back on while the first start() is still running: that
             // one owns the flag, and starts again below if a quick off cancelled it.
             guard voiceLoop.state == .off, !isStartingVoice else { return }
+            let startedFromShortcut = isStartingVoiceFromShortcut
             isStartingVoice = true
             defer { isStartingVoice = false }
             do {
@@ -1668,6 +1669,9 @@ public final class AppModel {
                 // Voice mode may have been turned off while start() waited for permission.
                 if !isVoiceMode { voiceLoop.stop() }
             } catch {
+                // The caller handles an interrupted shortcut. A cancelled one may already be
+                // showing a file or chat alert by the time speech setup reports its error.
+                if startedFromShortcut && (!isStartingVoiceFromShortcut || voiceLoop.state != .off) { return }
                 Self.log.error("starting voice mode failed", error.logContext())
                 voiceLoop.isPushToTalk = false
                 isVoiceMode = false

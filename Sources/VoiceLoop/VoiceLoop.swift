@@ -405,7 +405,7 @@ public final class VoiceLoop {
             try await startPipeline(run: run)
         } catch {
             // A start that stop() or an interruption overtook leaves the state to them.
-            guard run == runID else { return }
+            guard run == runID else { throw error }
             let queued = speechQueue
             tearDown(.stop)
             if isForegroundRetry {
@@ -438,8 +438,7 @@ public final class VoiceLoop {
             startingPipeline?.tearDown()
             startingPipeline = nil
             await recognizer.cancel()
-            guard run == runID else { return }
-            Self.deactivateAudioSession()
+            if run == runID { Self.deactivateAudioSession() }
             throw error
         }
         guard run == runID else {
