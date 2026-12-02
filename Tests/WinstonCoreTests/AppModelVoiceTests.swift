@@ -58,6 +58,17 @@ struct VoiceModeTests {
         #expect(model.voiceLoop.hasRunningPipeline)
     }
 
+    @Test func voiceShortcutDefersCaptureIfTheSceneGoesInactiveDuringSetup() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        var sceneIsReady = true
+        harness.bed.whenRequestingPermissions = { sceneIsReady = false }
+        try #require(harness.model.requestVoiceMode())
+        await harness.model.startRequestedVoiceMode { sceneIsReady }
+        #expect(harness.bed.audio.engines.isEmpty)
+        #expect(harness.model.canStartRequestedVoiceMode)
+    }
+
     @Test func voiceShortcutTakesOverAManualStartWhenSiriOwnsAudio() async throws {
         let harness = Harness.withTwoBots()
         try #require(await harness.startAndLoadChats())
@@ -73,17 +84,23 @@ struct VoiceModeTests {
         #expect(model.errorMessage == nil)
     }
 
-    @Test func shortResumableInterruptionDuringShortcutStartupKeepsListening() async throws {
+    @Test(arguments: [false, true])
+    func shortResumableInterruptionDuringShortcutStartupKeepsListening(endsDuringStart: Bool) async throws {
         let harness = Harness.withTwoBots()
         try #require(await harness.startAndLoadChats())
         let model = harness.model
-        harness.bed.whenRecognizerStarts = { model.voiceLoop.handleInterruption(.began) }
+        harness.bed.whenRecognizerStarts = {
+            model.voiceLoop.handleInterruption(.began)
+            if endsDuringStart { model.voiceLoop.handleInterruption(.ended(shouldResume: true)) }
+        }
         try #require(model.requestVoiceMode())
         let start = Task { await model.startRequestedVoiceMode() }
         try #require(await eventually { harness.bed.recognizers.first?.isCancelled == true })
 
         harness.bed.whenRecognizerStarts = {}
-        model.voiceLoop.handleInterruption(.ended(shouldResume: true))
+        if !endsDuringStart { model.voiceLoop.handleInterruption(.ended(shouldResume: true)) }
+        // After allowing resume, Siri may still own the microphone on the first retry.
+        harness.bed.recognizerStartError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
         await start.value
         #expect(model.voiceLoop.hasRunningPipeline)
         #expect(model.errorMessage == nil)

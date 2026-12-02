@@ -268,6 +268,12 @@ public final class VoiceLoop {
     /// (or, if iOS never says so, when the app becomes active). Cleared by `tearDown(.stop)`,
     /// except that a failed foreground retry sets it again.
     @ObservationIgnored private var resumeAfterInterruption = false
+    #if os(iOS)
+    /// During the first Siri capture the foreground caller owns retries, including any restart
+    /// after an interruption. Once listening, normal interruption handling takes over.
+    @ObservationIgnored private var shortcutCanCapture: (@MainActor () -> Bool)?
+    @ObservationIgnored private var shortcutInterruption: InterruptionEvent?
+    #endif
     /// When the engine stopped on its own, within the last `engineStopWindow`. Cleared when
     /// voice mode stops and when a settings change rebuilds the engine, so each start counts
     /// afresh (on the iPhone, every new engine has stopped once right after starting).
@@ -375,6 +381,44 @@ public final class VoiceLoop {
         try await start(isForegroundRetry: false)
     }
 
+    #if os(iOS)
+    package static func isAudioHandoffError(_ error: any Error) -> Bool {
+        let error = error as NSError
+        guard error.domain == NSOSStatusErrorDomain,
+              let code = AVAudioSession.ErrorCode(rawValue: error.code) else { return false }
+        return code == .siriIsRecording || code == .insufficientPriority
+    }
+
+    /// Starts the same loop as a mic tap, allowing a brief handoff if Siri still owns audio.
+    package func startForShortcut(whileReady canCapture: @escaping @MainActor () -> Bool) async throws {
+        shortcutCanCapture = canCapture
+        defer {
+            shortcutCanCapture = nil
+            shortcutInterruption = nil
+        }
+        let retries = 6
+        for attempt in 0...retries {
+            guard canCapture() else { throw ShortcutSceneUnavailable() }
+            switch shortcutInterruption {
+            case .began: break // Wait for iOS to allow a resume.
+            case .ended(false): return
+            case nil, .ended(true):
+                shortcutInterruption = nil
+                do {
+                    try await start()
+                    if shortcutInterruption == nil { return }
+                } catch {
+                    if shortcutInterruption == nil {
+                        guard Self.isAudioHandoffError(error), attempt < retries else { throw error }
+                        Self.log.info("waiting for shortcut audio handoff", error.logCodes())
+                    }
+                }
+            }
+            if attempt < retries { try await Task.sleep(for: .milliseconds(250)) }
+        }
+    }
+    #endif
+
     /// `isForegroundRetry` marks the retry after an interruption iOS never reported ending.
     /// If it fails, the interruption may still be live, so a later end still resumes the loop.
     private func start(isForegroundRetry: Bool) async throws {
@@ -423,6 +467,9 @@ public final class VoiceLoop {
         guard run == runID else { return }
         let recognizer = try await environment.makeRecognizer()
         guard run == runID else { return }
+        #if os(iOS)
+        if shortcutCanCapture?() == false { throw ShortcutSceneUnavailable() }
+        #endif
 
         let pipeline: Pipeline
         // When `recognizer.start(inputs:)` was called and returned, for the timeline log.
@@ -1619,9 +1666,18 @@ public final class VoiceLoop {
             // iOS has already stopped the engine and deactivated the session. Restart from
             // scratch when it's over. A start in progress (say, a restart) is abandoned.
             guard pipeline != nil || isStarting else { return }
+            let interruptedShortcutStart = pipeline == nil && shortcutCanCapture != nil
             tearDown(.rebuild)
+            if interruptedShortcutStart {
+                shortcutInterruption = .began
+                return
+            }
             resumeAfterInterruption = true
         case .ended(let shouldResume):
+            if case .began = shortcutInterruption {
+                shortcutInterruption = .ended(shouldResume: shouldResume)
+                return
+            }
             guard resumeAfterInterruption else { return }
             resumeAfterInterruption = false
             guard shouldResume else {
@@ -2317,6 +2373,8 @@ public enum VoiceLoopError: Error, Sendable, Equatable {
 }
 
 #if os(iOS)
+package struct ShortcutSceneUnavailable: Error {}
+
 /// The parts of an `AVAudioSession` interruption notification the loop and the preview player
 /// act on.
 package enum InterruptionEvent: Sendable {
