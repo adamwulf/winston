@@ -1655,28 +1655,29 @@ public final class AppModel {
             // A running loop needs no start. Toggled back on while the first start() is still running: that
             // one owns the flag, and starts again below if a quick off cancelled it.
             guard voiceLoop.state == .off, !isStartingVoice else { return }
-            let startedFromShortcut = isStartingVoiceFromShortcut
             isStartingVoice = true
             defer { isStartingVoice = false }
-            do {
-                var offCount: Int
-                repeat {
-                    offCount = voiceModeOffCount
+            var offCount: Int
+            repeat {
+                offCount = voiceModeOffCount
+                let startedFromShortcut = isStartingVoiceFromShortcut
+                do {
                     try await voiceLoop.start()
-                    // Turning voice mode off stops the loop, which makes a start() in progress give up. If it
-                    // was turned back on since, start again.
-                } while isVoiceMode && voiceModeOffCount != offCount
-                // Voice mode may have been turned off while start() waited for permission.
-                if !isVoiceMode { voiceLoop.stop() }
-            } catch {
-                // The caller handles an interrupted shortcut. A cancelled one may already be
-                // showing a file or chat alert by the time speech setup reports its error.
-                if startedFromShortcut && (!isStartingVoiceFromShortcut || voiceLoop.state != .off) { return }
-                Self.log.error("starting voice mode failed", error.logContext())
-                voiceLoop.isPushToTalk = false
-                isVoiceMode = false
-                errorMessage = userMessage(for: error)
-            }
+                } catch {
+                    // A newer off-and-on gets its own attempt even if the old start failed.
+                    if isVoiceMode && voiceModeOffCount != offCount { continue }
+                    // A cancelled Siri request may already be showing another alert. Its
+                    // caller handles an interruption that occurred before listening started.
+                    if startedFromShortcut && (!isStartingVoiceFromShortcut || voiceLoop.state != .off) { return }
+                    Self.log.error("starting voice mode failed", error.logContext())
+                    voiceLoop.isPushToTalk = false
+                    isVoiceMode = false
+                    errorMessage = userMessage(for: error)
+                    return
+                }
+            } while isVoiceMode && voiceModeOffCount != offCount
+            // Voice mode may have been turned off while start() waited for permission.
+            if !isVoiceMode { voiceLoop.stop() }
         } else {
             voiceModeRequested = false
             isStartingVoiceFromShortcut = false

@@ -106,6 +106,24 @@ struct VoiceModeTests {
         #expect(!model.isVoiceMode)
     }
 
+    @Test func aNewManualStartSurvivesTheCancelledShortcutsPermissionError() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        let bed = harness.bed
+        bed.whenRequestingPermissions = { [weak bed] in
+            bed?.permissionError = .microphonePermissionDenied
+            bed?.whenRequestingPermissions = { [weak bed] in bed?.permissionError = nil }
+            await model.setVoiceMode(false)
+            await model.setVoiceMode(true)
+        }
+
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode()
+        #expect(model.errorMessage == nil)
+        #expect(model.voiceLoop.hasRunningPipeline)
+    }
+
     @Test(arguments: [".", " . ", "\t.\n"])
     func aLonePeriodIsSkippedAndTheNextSentenceIsSentToTheCurrentChat(_ period: String) async throws {
         let harness = Harness.withTwoBots()
