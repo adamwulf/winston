@@ -9,6 +9,9 @@ import WinstonCore
 /// in Winston from another app.
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
     @State private var presentations = Presentations()
     #if os(macOS)
     @State private var window = WindowReference()
@@ -26,6 +29,15 @@ struct ContentView: View {
         }
         .environment(presentations)
         .onAppear { model.start() }
+        #if os(iOS)
+        .onChange(of: canOpenVoiceMode, initial: true) {
+            guard canOpenVoiceMode else { return }
+            Task { @MainActor in
+                guard canOpenVoiceMode else { return }
+                await model.startRequestedVoiceMode()
+            }
+        }
+        #endif
         // A file another app opened in Winston, as Info.plist's document types offer it: from the
         // iOS share sheet, or with Open With or a drop on the Dock icon on the Mac. Or the URL
         // the iOS share extension opens Winston with, in the scheme Info.plist registers.
@@ -61,6 +73,13 @@ struct ContentView: View {
         } set: { _ in
         }
     }
+
+    #if os(iOS)
+    private var canOpenVoiceMode: Bool {
+        model.canStartRequestedVoiceMode && scenePhase == .active
+            && !presentations.isShowingAny && !model.isPickingAgentForOpenedFiles
+    }
+    #endif
 }
 
 #if os(macOS)

@@ -20,6 +20,36 @@ private let airPods = AudioDevices(
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct VoiceModeTests {
+    @Test func voiceShortcutWaitsForTheRestoredChatAndStartsListeningOnce() async throws {
+        let harness = Harness.withTwoBots(settings: ["selectedChatID": Int64(2)])
+        let model = harness.model
+        model.requestVoiceMode()
+        #expect(!model.canStartRequestedVoiceMode)
+        await model.startRequestedVoiceMode()
+        #expect(!model.isVoiceMode)
+
+        try #require(await harness.startAndLoadChats())
+        #expect(model.currentChat?.id == ChatID(2))
+        #expect(model.canStartRequestedVoiceMode)
+        await model.startRequestedVoiceMode()
+        #expect(!model.canStartRequestedVoiceMode)
+
+        model.requestVoiceMode()
+        await model.startRequestedVoiceMode()
+        #expect(model.voiceLoop.state == .listening(partial: ""))
+        #expect(harness.bed.recognizers.count == 1)
+    }
+
+    @Test func leavingTheForegroundDropsAPendingVoiceShortcut() async throws {
+        let harness = Harness.withTwoBots()
+        harness.model.requestVoiceMode()
+        harness.model.appDidLeaveForeground()
+
+        try #require(await harness.startAndLoadChats())
+        #expect(!harness.model.canStartRequestedVoiceMode)
+        #expect(!harness.model.isVoiceMode)
+    }
+
     @Test(arguments: [".", " . ", "\t.\n"])
     func aLonePeriodIsSkippedAndTheNextSentenceIsSentToTheCurrentChat(_ period: String) async throws {
         let harness = Harness.withTwoBots()

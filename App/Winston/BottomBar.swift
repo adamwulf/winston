@@ -16,7 +16,7 @@ struct BottomBar: View {
     @Environment(Presentations.self) private var presentations
     @Binding var draft: String
     @State private var isPickingFile = false
-    @State private var pickerNotificationCount = 0
+    @State private var pickerChatOpenCount = 0
     @State private var isShowingPushToTalk = false
     #if os(iOS)
     @State private var isPickingPhoto = false
@@ -46,7 +46,7 @@ struct BottomBar: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
-        .onChange(of: model.notificationOpenCount) {
+        .onChange(of: model.chatOpenCount) {
             closePickers()
             isShowingPushToTalk = false
         }
@@ -110,11 +110,11 @@ struct BottomBar: View {
             .onChange(of: photoItem) {
                 guard let item = photoItem else { return }
                 photoItem = nil
-                let notificationCount = pickerNotificationCount
-                guard notificationCount == model.notificationOpenCount else { return }
+                let chatOpenCount = pickerChatOpenCount
+                guard chatOpenCount == model.chatOpenCount else { return }
                 $draft.sendAsCaption { caption in
                     // A notification can arrive after selection but before this task starts.
-                    guard notificationCount == model.notificationOpenCount else { return false }
+                    guard chatOpenCount == model.chatOpenCount else { return false }
                     return await model.sendPhoto(caption: caption) {
                         try await item.loadTransferable(type: Data.self)
                     }
@@ -138,11 +138,11 @@ struct BottomBar: View {
         #if os(iOS)
         Menu {
             Button("Files", systemImage: "folder") {
-                pickerNotificationCount = model.notificationOpenCount
+                pickerChatOpenCount = model.chatOpenCount
                 isPickingFile = true
             }
             Button("Photos", systemImage: "photo.on.rectangle") {
-                pickerNotificationCount = model.notificationOpenCount
+                pickerChatOpenCount = model.chatOpenCount
                 isPickingPhoto = true
             }
         } label: {
@@ -150,7 +150,7 @@ struct BottomBar: View {
         }
         #else
         Button {
-            pickerNotificationCount = model.notificationOpenCount
+            pickerChatOpenCount = model.chatOpenCount
             isPickingFile = true
         } label: {
             attachLabel
@@ -169,12 +169,12 @@ struct BottomBar: View {
     }
 
     private func sendFile(_ result: Result<URL, any Error>) {
-        let notificationCount = pickerNotificationCount
-        guard notificationCount == model.notificationOpenCount else { return }
+        let chatOpenCount = pickerChatOpenCount
+        guard chatOpenCount == model.chatOpenCount else { return }
         switch result {
         case .success(let url):
             $draft.sendAsCaption { caption in
-                guard notificationCount == model.notificationOpenCount else { return false }
+                guard chatOpenCount == model.chatOpenCount else { return false }
                 return await model.sendDocuments(caption: caption, fileURLs: [url])
             }
         case .failure(let error):

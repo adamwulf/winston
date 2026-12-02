@@ -125,7 +125,7 @@ struct MessageList: View {
         } set: {
             presentations.previewURL = $0
         })
-        .onChange(of: model.notificationOpenCount) {
+        .onChange(of: model.chatOpenCount) {
             presentations.closePreview()
         }
         // A document of the chat before, still downloading, doesn't open over this one.
@@ -724,14 +724,14 @@ struct DocumentRow: View {
     }
 
     private func open() async {
-        let notificationCount = model.notificationOpenCount
+        let chatOpenCount = model.chatOpenCount
         #if os(iOS)
         // The download can outlive this row, and its chat being shown.
         let request = presentations.requestPreview()
         #endif
         do {
             let url = try await model.download(file)
-            guard notificationCount == model.notificationOpenCount else { return }
+            guard chatOpenCount == model.chatOpenCount else { return }
             #if os(iOS)
             presentations.showPreview(url, for: request)
             #else
@@ -740,7 +740,7 @@ struct DocumentRow: View {
         } catch {
             // Codes only: a TDLib file error's message can hold a local path.
             Self.log.error("document download failed", error.tdlibLogCodes(["fileID": String(file.id)]))
-            guard notificationCount == model.notificationOpenCount else { return }
+            guard chatOpenCount == model.chatOpenCount else { return }
             model.errorMessage = userMessage(for: error)
         }
     }

@@ -54,6 +54,10 @@ public final class AppModel {
     public private(set) var chatsError: String?
     /// Each notification tap dismisses the iOS settings sheet, even for the same chat.
     public private(set) var notificationOpenCount = 0
+    private var voiceModeOpenCount = 0
+    /// A notification tap or Siri request brings the chat back in front of its settings and pickers.
+    public var chatOpenCount: Int { notificationOpenCount + voiceModeOpenCount }
+    private var voiceModeRequested = false
     /// Shown inline, so a picker or preview closing cannot swallow a routing error alert.
     public var notificationErrorMessage: String?
     /// The bot chat shown in the chat screen. Persisted; reset to the first chat if it's no longer a bot chat.
@@ -541,6 +545,7 @@ public final class AppModel {
             "newestShownIDs": newestShownIDs,
         ])
         isAppActive = false
+        voiceModeRequested = false
         sendOnlineStatus()
     }
 
@@ -691,6 +696,7 @@ public final class AppModel {
             } catch {
                 Self.log.error("Telegram start failed", error.logContext())
                 startError = userMessage(for: error)
+                voiceModeRequested = false
             }
         }
     }
@@ -742,6 +748,7 @@ public final class AppModel {
 
     private func handle(_ state: AuthState) {
         authState = state
+        if state != .starting && state != .ready { voiceModeRequested = false }
         pushRegistration.setAuthorized(state == .ready)
         switch state {
         case .ready:
@@ -804,6 +811,7 @@ public final class AppModel {
             "messageShown": notification.messageID.map { isShown($0, in: notification.chatID) }?.description ?? "unknown",
         ])
         notificationOpenCount += 1
+        voiceModeRequested = false
         notificationErrorMessage = nil
         pendingNotification = notification
         start()
@@ -905,6 +913,7 @@ public final class AppModel {
             if currentChat == nil {
                 selectedChatID = chats.first?.id
             }
+            if currentChat == nil { voiceModeRequested = false }
             // Use this fresh snapshot immediately when it contains the tapped bot.
             // Only an unresolved target needs the queued refresh after history loads.
             if !reloadChatsForNotification || pendingNotification.map({ isBotChat($0.chatID) }) == true {
@@ -914,6 +923,7 @@ public final class AppModel {
             Self.log.error("loading bot chats failed", error.logContext())
             guard generation == sessionGeneration else { return }
             chatsError = userMessage(for: error)
+            if currentChat == nil { voiceModeRequested = false }
             return
         }
         guard generation == sessionGeneration else { return }
@@ -1581,6 +1591,25 @@ public final class AppModel {
     }
 
     // MARK: - Voice
+
+    /// On a cold launch Siri can reach the model before Telegram restores the selected chat.
+    public func requestVoiceMode() {
+        guard hasCredentials, startError == nil, authState == .starting || authState == .ready,
+              currentChat != nil || (!chatsLoaded && chatsError == nil) else { return }
+        voiceModeOpenCount += 1
+        voiceModeRequested = true
+    }
+
+    public var canStartRequestedVoiceMode: Bool {
+        voiceModeRequested && authState == .ready && currentChat != nil && !voiceLoop.isPushToTalk
+    }
+
+    /// The foreground chat calls this after any settings, picker or push-to-talk sheet closes.
+    public func startRequestedVoiceMode() async {
+        guard canStartRequestedVoiceMode else { return }
+        voiceModeRequested = false
+        await setVoiceMode(true)
+    }
 
     /// Switches between text and voice mode. Starting voice mode can fail, for example without mic permission.
     /// Turning it on again while already in voice mode resumes a loop that turned itself off.

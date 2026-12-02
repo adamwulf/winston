@@ -1,3 +1,6 @@
+#if os(iOS)
+import AppIntents
+#endif
 import SwiftUI
 import WinstonCore
 import WinstonLogging
@@ -23,7 +26,11 @@ struct WinstonApp: App {
         // initializer, which would run before this.
         WinstonLog.bootstrap()
         Self.logLaunch()
-        _model = State(initialValue: AppModel())
+        let model = AppModel()
+        _model = State(initialValue: model)
+        #if os(iOS)
+        AppDependencyManager.shared.add(dependency: model)
+        #endif
     }
 
     private static func logLaunch() {
