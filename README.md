@@ -59,6 +59,9 @@ voice mode; background speech still requires an already active voice session.
    that identity to PEM with the certificate and unencrypted private key. For example, in
    a private directory outside the repository, run
    `openssl pkcs12 -in Winston-APNs.p12 -nodes -out Winston-APNs.pem`.
+   If OpenSSL 3 reports `unsupported` for `RC2-40-CBC`, retry with
+   `openssl pkcs12 -legacy -in Winston-APNs.p12 -noenc -out Winston-APNs.pem`
+   and enter the same export password. Use the PEM after the command succeeds.
    In the iOS Telegram application that owns `TG_API_ID`, upload the dual-environment PEM
    in both the Development and Production certificate fields. Save and check that both
    uploads were accepted.[^1][^3]
