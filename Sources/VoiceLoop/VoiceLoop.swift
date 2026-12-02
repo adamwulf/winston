@@ -396,25 +396,28 @@ public final class VoiceLoop {
             shortcutCanCapture = nil
             shortcutInterruption = nil
         }
-        let retries = 6
-        for attempt in 0...retries {
-            guard canCapture() else { throw ShortcutSceneUnavailable() }
-            switch shortcutInterruption {
-            case .began: break // Wait for iOS to allow a resume.
-            case .ended(false): return
-            case nil, .ended(true):
-                shortcutInterruption = nil
-                do {
-                    try await start()
-                    if shortcutInterruption == nil { return }
-                } catch {
-                    if shortcutInterruption == nil {
-                        guard Self.isAudioHandoffError(error), attempt < retries else { throw error }
-                        Self.log.info("waiting for shortcut audio handoff", error.logCodes())
-                    }
-                }
+        // A late interruption end still gets an activation attempt and its own brief retries.
+        var interruptionWaitsLeft = 6
+        let activationRetries = 6
+        for attempt in 0...activationRetries {
+            while case .began = shortcutInterruption {
+                guard canCapture() else { throw ShortcutSceneUnavailable() }
+                guard interruptionWaitsLeft > 0 else { return }
+                interruptionWaitsLeft -= 1
+                try await Task.sleep(for: .milliseconds(250))
             }
-            if attempt < retries { try await Task.sleep(for: .milliseconds(250)) }
+            guard canCapture() else { throw ShortcutSceneUnavailable() }
+            if case .ended(false) = shortcutInterruption { return }
+            shortcutInterruption = nil
+            do {
+                try await start()
+                if shortcutInterruption == nil { return }
+            } catch {
+                if shortcutInterruption != nil { continue }
+                guard Self.isAudioHandoffError(error), attempt < activationRetries else { throw error }
+                Self.log.info("waiting for shortcut audio handoff", error.logCodes())
+                try await Task.sleep(for: .milliseconds(250))
+            }
         }
     }
     #endif
@@ -481,6 +484,9 @@ public final class VoiceLoop {
             recognizerStart.called = TimelineClock.now()
             try await recognizer.start(inputs: pipeline.inputs)
             recognizerStart.returned = TimelineClock.now()
+            #if os(iOS)
+            if shortcutCanCapture?() == false { throw ShortcutSceneUnavailable() }
+            #endif
         } catch {
             startingPipeline?.tearDown()
             startingPipeline = nil
