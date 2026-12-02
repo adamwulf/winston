@@ -400,14 +400,18 @@ public final class VoiceLoop {
         var interruptionWaitsLeft = 6
         let activationRetries = 6
         for attempt in 0...activationRetries {
-            while case .began = shortcutInterruption {
-                guard canCapture() else { throw ShortcutSceneUnavailable() }
+            while let interruption = shortcutInterruption {
+                if case .ended(let shouldResume) = interruption {
+                    guard shouldResume else { return }
+                    if canCapture() { break }
+                }
+                // A call can make the scene inactive without backgrounding it. Keep the
+                // interruption's timeout instead of requeuing a fresh start when the call ends.
                 guard interruptionWaitsLeft > 0 else { return }
                 interruptionWaitsLeft -= 1
                 try await Task.sleep(for: .milliseconds(250))
             }
             guard canCapture() else { throw ShortcutSceneUnavailable() }
-            if case .ended(false) = shortcutInterruption { return }
             shortcutInterruption = nil
             do {
                 try await start()

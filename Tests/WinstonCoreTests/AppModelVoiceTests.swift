@@ -52,6 +52,8 @@ struct VoiceModeTests {
         try #require(model.requestVoiceMode())
         await model.startRequestedVoiceMode { sceneIsReady }
         #expect(harness.bed.recognizers.count == 1)
+        #expect(harness.bed.recognizer.isCancelled)
+        #expect(harness.bed.audio.engines.last?.isRunning == false)
         #expect(!model.isVoiceMode)
         try #require(model.canStartRequestedVoiceMode)
 
@@ -70,6 +72,25 @@ struct VoiceModeTests {
         await harness.model.startRequestedVoiceMode { sceneIsReady }
         #expect(harness.bed.audio.engines.isEmpty)
         #expect(harness.model.canStartRequestedVoiceMode)
+    }
+
+    @Test func aCallThatMakesTheSceneInactiveDuringShortcutStartupDoesNotRequeueIt() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        var sceneIsReady = true
+        harness.bed.whenRecognizerStarts = {
+            model.voiceLoop.handleInterruption(.began)
+            sceneIsReady = false
+        }
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode { sceneIsReady }
+        model.voiceLoop.handleInterruption(.ended(shouldResume: true))
+        sceneIsReady = true
+        model.errorMessage = nil
+        #expect(!model.canStartRequestedVoiceMode)
+        #expect(!model.isVoiceMode)
+        #expect(!model.voiceLoop.hasRunningPipeline)
     }
 
     @Test func voiceShortcutTakesOverAManualStartWhenSiriOwnsAudio() async throws {
