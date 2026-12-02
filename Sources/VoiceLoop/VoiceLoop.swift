@@ -268,6 +268,12 @@ public final class VoiceLoop {
     /// (or, if iOS never says so, when the app becomes active). Cleared by `tearDown(.stop)`,
     /// except that a failed foreground retry sets it again.
     @ObservationIgnored private var resumeAfterInterruption = false
+    #if os(iOS)
+    /// During the first Siri capture the foreground caller owns retries, including any restart
+    /// after an interruption. Once listening, normal interruption handling takes over.
+    @ObservationIgnored private var shortcutCanCapture: (@MainActor () -> Bool)?
+    @ObservationIgnored private var shortcutInterruption: InterruptionEvent?
+    #endif
     /// When the engine stopped on its own, within the last `engineStopWindow`. Cleared when
     /// voice mode stops and when a settings change rebuilds the engine, so each start counts
     /// afresh (on the iPhone, every new engine has stopped once right after starting).
@@ -375,6 +381,51 @@ public final class VoiceLoop {
         try await start(isForegroundRetry: false)
     }
 
+    #if os(iOS)
+    package static func isAudioHandoffError(_ error: any Error) -> Bool {
+        let error = error as NSError
+        guard error.domain == NSOSStatusErrorDomain,
+              let code = AVAudioSession.ErrorCode(rawValue: error.code) else { return false }
+        return code == .siriIsRecording || code == .insufficientPriority
+    }
+
+    /// Starts the same loop as a mic tap, allowing a brief handoff if Siri still owns audio.
+    package func startForShortcut(whileReady canCapture: @escaping @MainActor () -> Bool) async throws {
+        shortcutCanCapture = canCapture
+        defer {
+            shortcutCanCapture = nil
+            shortcutInterruption = nil
+        }
+        // A late interruption end still gets an activation attempt and its own brief retries.
+        var interruptionWaitsLeft = 6
+        let activationRetries = 6
+        for attempt in 0...activationRetries {
+            while let interruption = shortcutInterruption {
+                if case .ended(let shouldResume) = interruption {
+                    guard shouldResume else { return }
+                    if canCapture() { break }
+                }
+                // A call can make the scene inactive without backgrounding it. Keep the
+                // interruption's timeout instead of requeuing a fresh start when the call ends.
+                guard interruptionWaitsLeft > 0 else { return }
+                interruptionWaitsLeft -= 1
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            guard canCapture() else { throw ShortcutSceneUnavailable() }
+            shortcutInterruption = nil
+            do {
+                try await start()
+                if shortcutInterruption == nil { return }
+            } catch {
+                if shortcutInterruption != nil { continue }
+                guard Self.isAudioHandoffError(error), attempt < activationRetries else { throw error }
+                Self.log.info("waiting for shortcut audio handoff", error.logCodes())
+                try await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+    #endif
+
     /// `isForegroundRetry` marks the retry after an interruption iOS never reported ending.
     /// If it fails, the interruption may still be live, so a later end still resumes the loop.
     private func start(isForegroundRetry: Bool) async throws {
@@ -423,6 +474,9 @@ public final class VoiceLoop {
         guard run == runID else { return }
         let recognizer = try await environment.makeRecognizer()
         guard run == runID else { return }
+        #if os(iOS)
+        if shortcutCanCapture?() == false { throw ShortcutSceneUnavailable() }
+        #endif
 
         let pipeline: Pipeline
         // When `recognizer.start(inputs:)` was called and returned, for the timeline log.
@@ -434,6 +488,9 @@ public final class VoiceLoop {
             recognizerStart.called = TimelineClock.now()
             try await recognizer.start(inputs: pipeline.inputs)
             recognizerStart.returned = TimelineClock.now()
+            #if os(iOS)
+            if shortcutCanCapture?() == false { throw ShortcutSceneUnavailable() }
+            #endif
         } catch {
             startingPipeline?.tearDown()
             startingPipeline = nil
@@ -1601,7 +1658,8 @@ public final class VoiceLoop {
         }
     }
 
-    private func handleInterruption(_ event: InterruptionEvent?) {
+    // Package tests can interrupt a single loop without posting to every loop in the process.
+    package func handleInterruption(_ event: InterruptionEvent?) {
         let (message, shouldResume): (String, String) = switch event {
         case .began: ("audio session interruption began", "n/a")
         case .ended(let shouldResume): ("audio session interruption ended", "\(shouldResume)")
@@ -1618,9 +1676,18 @@ public final class VoiceLoop {
             // iOS has already stopped the engine and deactivated the session. Restart from
             // scratch when it's over. A start in progress (say, a restart) is abandoned.
             guard pipeline != nil || isStarting else { return }
+            let interruptedShortcutStart = pipeline == nil && shortcutCanCapture != nil
             tearDown(.rebuild)
+            if interruptedShortcutStart {
+                shortcutInterruption = .began
+                return
+            }
             resumeAfterInterruption = true
         case .ended(let shouldResume):
+            if case .began = shortcutInterruption {
+                shortcutInterruption = .ended(shouldResume: shouldResume)
+                return
+            }
             guard resumeAfterInterruption else { return }
             resumeAfterInterruption = false
             guard shouldResume else {
@@ -2316,9 +2383,11 @@ public enum VoiceLoopError: Error, Sendable, Equatable {
 }
 
 #if os(iOS)
+package struct ShortcutSceneUnavailable: Error {}
+
 /// The parts of an `AVAudioSession` interruption notification the loop and the preview player
 /// act on.
-enum InterruptionEvent: Sendable {
+package enum InterruptionEvent: Sendable {
     case began
     case ended(shouldResume: Bool)
 

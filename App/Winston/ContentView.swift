@@ -30,11 +30,14 @@ struct ContentView: View {
         .environment(presentations)
         .onAppear { model.start() }
         #if os(iOS)
+        .background {
+            VoiceModeSceneReader(presentations: presentations)
+        }
         .onChange(of: canOpenVoiceMode, initial: true) {
             guard canOpenVoiceMode else { return }
             Task { @MainActor in
                 guard canOpenVoiceMode else { return }
-                await model.startRequestedVoiceMode()
+                await model.startRequestedVoiceMode { presentations.isReadyForVoiceMode }
             }
         }
         #endif
@@ -76,11 +79,39 @@ struct ContentView: View {
 
     #if os(iOS)
     private var canOpenVoiceMode: Bool {
-        model.canStartRequestedVoiceMode && scenePhase == .active
-            && !presentations.isShowingAny
+        scenePhase == .active && model.canStartRequestedVoiceMode && presentations.isReadyForVoiceMode
     }
     #endif
 }
+
+#if os(iOS)
+/// Gives asynchronous microphone startup access to this window's current activation state.
+private struct VoiceModeSceneReader: UIViewRepresentable {
+    let presentations: Presentations
+
+    func makeUIView(context: Context) -> SceneView {
+        let view = SceneView()
+        view.presentations = presentations
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: SceneView, context: Context) {}
+
+    final class SceneView: UIView {
+        weak var presentations: Presentations?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                presentations?.voiceModeAnchor = self
+            } else if presentations?.voiceModeAnchor === self {
+                presentations?.voiceModeAnchor = nil
+            }
+        }
+    }
+}
+#endif
 
 #if os(macOS)
 /// The chat window, once ContentView is in one. Weak: the window holds the view, not the other

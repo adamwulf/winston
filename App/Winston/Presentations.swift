@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 /// Which of the app's other presentations are showing. The agent sheet for opened files waits
 /// until none is, rather than closing one Adam is using, such as push-to-talk during a hold.
@@ -10,6 +13,13 @@ final class Presentations {
     var isShowingAlert = false
     var isShowingPicker = false
     var isShowingPushToTalk = false
+    #if os(iOS)
+    // Read by the shortcut again after an audio handoff, when the scene may have changed.
+    weak var voiceModeAnchor: UIView?
+    @MainActor var isReadyForVoiceMode: Bool {
+        voiceModeAnchor?.window?.windowScene?.activationState == .foregroundActive && !isShowingAny
+    }
+    #endif
     /// The document Quick Look shows, on iOS: one for the whole message list, which presents it,
     /// so a document row scrolling away doesn't lose track of it.
     var previewURL: URL?

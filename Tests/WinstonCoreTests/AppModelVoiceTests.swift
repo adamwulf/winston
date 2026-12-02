@@ -5,6 +5,9 @@ import TelegramLinkTestSupport
 import VoiceLoop
 import VoiceLoopTestSupport
 import WinstonCore
+#if os(iOS)
+import AVFAudio
+#endif
 
 // The real `VoiceLoop` on a `VoiceTestBed`: replies are spoken by the real synthesizer into an
 // offline audio engine, and `bed.audio.playedFrames` is how much sound came out of the speaker.
@@ -20,6 +23,115 @@ private let airPods = AudioDevices(
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct VoiceModeTests {
+    #if os(iOS)
+    @Test(arguments: [AVAudioSession.ErrorCode.siriIsRecording, .insufficientPriority])
+    func voiceShortcutStartsListeningWhenSiriReleasesAudio(_ code: AVAudioSession.ErrorCode) async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        harness.bed.recognizerStartError = NSError(domain: NSOSStatusErrorDomain, code: code.rawValue)
+
+        try #require(harness.model.requestVoiceMode())
+        await harness.model.startRequestedVoiceMode()
+
+        #expect(harness.bed.recognizers.count == 2)
+        #expect(harness.model.voiceLoop.state == .listening(partial: ""))
+        #expect(harness.model.errorMessage == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func voiceShortcutWaitsForTheSceneToReactivateBeforeRetrying(siriOwnsAudio: Bool) async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        var sceneIsReady = true
+        harness.bed.whenRecognizerStarts = { sceneIsReady = false }
+        if siriOwnsAudio {
+            harness.bed.recognizerStartError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+        }
+
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode { sceneIsReady }
+        #expect(harness.bed.recognizers.count == 1)
+        #expect(harness.bed.recognizer.isCancelled)
+        #expect(harness.bed.audio.engines.last?.isRunning == false)
+        #expect(!model.isVoiceMode)
+        try #require(model.canStartRequestedVoiceMode)
+
+        harness.bed.whenRecognizerStarts = {}
+        sceneIsReady = true
+        await model.startRequestedVoiceMode { sceneIsReady }
+        #expect(model.voiceLoop.hasRunningPipeline)
+    }
+
+    @Test func voiceShortcutDefersCaptureIfTheSceneGoesInactiveDuringSetup() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        var sceneIsReady = true
+        harness.bed.whenRequestingPermissions = { sceneIsReady = false }
+        try #require(harness.model.requestVoiceMode())
+        await harness.model.startRequestedVoiceMode { sceneIsReady }
+        #expect(harness.bed.audio.engines.isEmpty)
+        #expect(harness.model.canStartRequestedVoiceMode)
+    }
+
+    @Test func aCallThatMakesTheSceneInactiveDuringShortcutStartupDoesNotRequeueIt() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        var sceneIsReady = true
+        harness.bed.whenRecognizerStarts = {
+            model.voiceLoop.handleInterruption(.began)
+            sceneIsReady = false
+        }
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode { sceneIsReady }
+        model.voiceLoop.handleInterruption(.ended(shouldResume: true))
+        sceneIsReady = true
+        model.errorMessage = nil
+        #expect(!model.canStartRequestedVoiceMode)
+        #expect(!model.isVoiceMode)
+        #expect(!model.voiceLoop.hasRunningPipeline)
+    }
+
+    @Test func voiceShortcutTakesOverAManualStartWhenSiriOwnsAudio() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.bed.whenRecognizerStarts = { #expect(model.requestVoiceMode()) }
+        harness.bed.recognizerStartError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+
+        await model.setVoiceMode(true)
+        try #require(model.canStartRequestedVoiceMode)
+        harness.bed.whenRecognizerStarts = {}
+        await model.startRequestedVoiceMode()
+        #expect(model.voiceLoop.hasRunningPipeline)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func shortResumableInterruptionDuringShortcutStartupKeepsListening(endsDuringStart: Bool) async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.bed.whenRecognizerStarts = {
+            harness.bed.whenRecognizerStarts = {}
+            // iOS may allow a resume just before Siri releases the microphone.
+            harness.bed.recognizerStartError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+            model.voiceLoop.handleInterruption(.began)
+            if endsDuringStart { model.voiceLoop.handleInterruption(.ended(shouldResume: true)) }
+        }
+        try #require(model.requestVoiceMode())
+        let start = Task { await model.startRequestedVoiceMode() }
+        try #require(await eventually { harness.bed.recognizers.first?.isCancelled == true })
+
+        if !endsDuringStart { model.voiceLoop.handleInterruption(.ended(shouldResume: true)) }
+        await start.value
+        #expect(harness.bed.recognizers.count == 3)
+        #expect(model.voiceLoop.hasRunningPipeline)
+        #expect(model.errorMessage == nil)
+    }
+    #endif
+
     @Test func voiceShortcutWaitsForTheRestoredChatAndStartsListeningOnce() async throws {
         let harness = Harness.withTwoBots(settings: ["selectedChatID": Int64(2)])
         let model = harness.model
