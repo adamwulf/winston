@@ -31,11 +31,6 @@ Copy `App/Config/Secrets.example.xcconfig` to `App/Config/Secrets.xcconfig`
 
 ## iOS push notifications
 
-**Push is off for now.** Builds don't sign in the `aps-environment` entitlement until the
-App ID has Push Notifications. Until then, iOS turns down every APNs token request, and
-Settings → Notifications shows "Couldn't connect" with Retry. To turn push on, follow
-[Turning push back on](#turning-push-back-on).
-
 Settings → Notifications → Enable Notifications asks for permission. Winston requests
 the current APNs token at launch and on activation, then registers it with Telegram once
 logged in. Each launch, token or environment change, and new login registers again;
@@ -50,60 +45,37 @@ before opening the chat. Single-account payloads can omit that ID.[^2]
 The current chat does not show a duplicate foreground banner. Push does not start
 voice mode; background speech still requires an already active voice session.
 
-### Turning push back on
-
-Signing in `aps-environment` without the Push Notifications capability on the App ID
-fails: no profile includes that entitlement, so local signing fails and Xcode Cloud's App
-Store export fails. That happened to every build from 39 until push was turned off. Do
-these steps in order. [plans/enable-push.md](plans/enable-push.md) has them in more
-detail, with how to check each one.
-
-1. In the Apple Developer account, go to Certificates, IDs & Profiles → Identifiers →
-   `com.milestonemade.winston`. Check Push Notifications and Save. App Store Connect needs
-   no change.
-2. Refresh the provisioning profiles. Xcode Cloud's automatic signing should make new ones
-   on its next build. On a Mac, sign in to Xcode → Settings → Accounts, then build to an
-   iPhone with automatic signing, so Xcode makes a profile for the App ID with Push.
-3. Sign the entitlement back in. The iOS app already signs in `App/Config/iOS.entitlements`
-   (for the App Group, see [Share extension](#share-extension-ios)). Add to its dict:
-
-   ```
-   <key>aps-environment</key>
-   <string>$(PUSH_ENVIRONMENT)</string>
-   ```
-
-   and remove the "Push is off" comment from `App/Config/Shared.xcconfig`.
-
-4. Check that a signed Release archive succeeds and that
-   `codesign -d --entitlements - <archive>/Products/Applications/Winston.app` prints
-   `aps-environment`. Then push, and check that Xcode Cloud's "Exporting for App Store
-   Distribution" step passes.
-5. Remove the "Push is off" note above, this section, and `plans/enable-push.md`. Then
-   reword Provider and signing setup step 1 to say the App ID has Push Notifications and
-   the iOS target signs in `aps-environment`.
-6. Finish [Provider and signing setup](#provider-and-signing-setup) steps 2 and 4: the
-   APNs certificate for Telegram, and a device check.
-
 ### Provider and signing setup
 
-1. Enable Push Notifications for `com.milestonemade.winston` and sign in the
-   `aps-environment` entitlement. See [Turning push back on](#turning-push-back-on).
-2. Configure APNs certificates for the same Telegram application that owns
-   `TG_API_ID` at [Telegram's application settings](https://my.telegram.org/apps).
-   TDLib requires the correct application platform and uploaded provider credentials.[^1]
-   Telegram's certificate upload expects PEM containing both the certificate and its
-   private key.[^3] Keep those provider credentials out of the app and repository.
-3. `PUSH_ENVIRONMENT` in `App/Config/Shared.xcconfig` defaults to `development` for
-   Debug and `production` for Release. It supplies both the entitlement and the
-   environment sent to Telegram. **It must match the final signed app.** For a
-   development-signed Release build, explicitly build with
-   `PUSH_ENVIRONMENT=development`; for a distributed Debug build, use
-   `PUSH_ENVIRONMENT=production`. Xcode export may change signing entitlements
-   without changing Info.plist, so check the exported app before testing delivery.
-4. Install a signed build on an iPhone, log in, enable notifications, then background
-   Winston and send a message from an unmuted bot. Repeat with TestFlight to verify
-   production delivery. A successful device registration is not evidence that the
-   provider certificate is configured correctly.
+1. Before signing a device build, open Certificates, Identifiers & Profiles in the Apple
+   Developer account. Under Identifiers, select `com.milestonemade.winston`, enable **Push
+   Notifications**, and save. Refresh its development and distribution profiles, or let
+   automatic signing refresh them. App Store Connect requires no change. Verify that the
+   App Store export succeeds with the refreshed distribution profile. [Archive and export
+   commands](plans/enable-push.md)
+2. Create an **Apple Push Notification service SSL (Sandbox & Production)** certificate
+   for that App ID using a certificate signing request from your Mac. Install it in
+   Keychain Access, export the certificate with its private key as a `.p12`, then convert
+   that identity to PEM with the certificate and unencrypted private key. For example, in
+   a private directory outside the repository, run
+   `openssl pkcs12 -in Winston-APNs.p12 -nodes -out Winston-APNs.pem`.
+   If OpenSSL 3 reports `unsupported` for `RC2-40-CBC`, retry with
+   `openssl pkcs12 -legacy -in Winston-APNs.p12 -noenc -out Winston-APNs.pem`
+   and enter the same export password. Use the PEM after the command succeeds.
+   In the iOS Telegram application that owns `TG_API_ID`, upload the dual-environment PEM
+   in both the Development and Production certificate fields. Save and check that both
+   uploads were accepted.[^1][^3]
+   [Apple certificate instructions](https://developer.apple.com/help/account/capabilities/communicate-with-apns-using-a-tls-certificate/) · [Telegram APNs certificate form](https://my.telegram.org/apps/apns_cert)
+3. The iOS app uses `PUSH_ENVIRONMENT` for both `aps-environment` and the environment it
+   registers with Telegram. Debug defaults to `development` and Release to `production`.
+   Override with `PUSH_ENVIRONMENT=development` for a development-signed Release install
+   or `PUSH_ENVIRONMENT=production` for a distributed Debug build. After export, compare
+   the signed entitlement with `TelegramPushEnvironment` in the app’s Info.plist. Both
+   must be `production` for TestFlight.
+4. On an iPhone, log in, choose Settings → Notifications → Enable Notifications, and allow
+   alerts. Select a different chat, background Winston, and have an unmuted bot send a
+   message. Verify that the alert arrives and tapping it opens the bot chat. Repeat with
+   TestFlight to check production delivery.
 
 ### Verification
 
@@ -452,7 +424,7 @@ build without signing aren't affected.
 
 Xcode's automatic signing can set this up itself on a Mac, signed in with an
 account allowed to edit identifiers. Xcode Cloud didn't add Push to the App ID
-by itself (see [Turning push back on](#turning-push-back-on)), so before an
+by itself (see [Provider and signing setup](#provider-and-signing-setup)), so before an
 Xcode Cloud build, set it up by hand:
 
 1. In the Apple Developer account, go to Certificates, IDs & Profiles →
