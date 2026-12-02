@@ -7,6 +7,7 @@ import TelegramLink
 import UniformTypeIdentifiers
 import VoiceLoop
 #if os(iOS)
+import AVFAudio
 import UIKit
 import UserNotifications
 #elseif os(macOS)
@@ -1604,6 +1605,7 @@ public final class AppModel {
         guard hasCredentials, startError == nil, authState == .starting || authState == .ready,
               !voiceModeRequestBlocked, currentChat != nil || (!chatsLoaded && chatsError == nil) else { return false }
         voiceModeOpenCount += 1
+        Self.log.notice("voice mode shortcut requested")
         // A second invocation during the same hands-free start is already being served.
         voiceModeRequested = !(isStartingVoice && isVoiceMode && !voiceLoop.isPushToTalk)
         return true
@@ -1643,6 +1645,29 @@ public final class AppModel {
         }
     }
 
+    /// Siri can still own the microphone when the chat first becomes active. Retry only that
+    /// audio handoff, and only while the original foreground shortcut still wants to listen.
+    private func startVoiceLoop() async throws {
+        #if os(iOS)
+        if isStartingVoiceFromShortcut {
+            for _ in 0..<6 {
+                do {
+                    return try await voiceLoop.start()
+                } catch let error as NSError {
+                    guard error.domain == NSOSStatusErrorDomain,
+                          let code = AVAudioSession.ErrorCode(rawValue: error.code),
+                          code == .siriIsRecording || code == .insufficientPriority,
+                          voiceLoop.state == .off else { throw error }
+                    Self.log.info("waiting for shortcut audio handoff", ["code": error.code])
+                    try await Task.sleep(for: .milliseconds(250))
+                    guard isStartingVoiceFromShortcut else { return }
+                }
+            }
+        }
+        #endif
+        try await voiceLoop.start()
+    }
+
     /// Switches between text and voice mode. Starting voice mode can fail, for example without mic permission.
     /// Turning it on again while already in voice mode resumes a loop that turned itself off.
     public func setVoiceMode(_ on: Bool) async {
@@ -1662,7 +1687,7 @@ public final class AppModel {
                 offCount = voiceModeOffCount
                 let startedFromShortcut = isStartingVoiceFromShortcut
                 do {
-                    try await voiceLoop.start()
+                    try await startVoiceLoop()
                 } catch {
                     // A newer off-and-on gets its own attempt even if the old start failed.
                     if isVoiceMode && voiceModeOffCount != offCount { continue }

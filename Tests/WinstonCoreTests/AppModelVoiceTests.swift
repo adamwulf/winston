@@ -5,6 +5,9 @@ import TelegramLinkTestSupport
 import VoiceLoop
 import VoiceLoopTestSupport
 import WinstonCore
+#if os(iOS)
+import AVFAudio
+#endif
 
 // The real `VoiceLoop` on a `VoiceTestBed`: replies are spoken by the real synthesizer into an
 // offline audio engine, and `bed.audio.playedFrames` is how much sound came out of the speaker.
@@ -20,6 +23,22 @@ private let airPods = AudioDevices(
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct VoiceModeTests {
+    #if os(iOS)
+    @Test(arguments: [AVAudioSession.ErrorCode.siriIsRecording, .insufficientPriority])
+    func voiceShortcutStartsListeningWhenSiriReleasesAudio(_ code: AVAudioSession.ErrorCode) async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        harness.bed.recognizerStartError = NSError(domain: NSOSStatusErrorDomain, code: code.rawValue)
+
+        try #require(harness.model.requestVoiceMode())
+        await harness.model.startRequestedVoiceMode()
+
+        #expect(harness.bed.recognizers.count == 2)
+        #expect(harness.model.voiceLoop.state == .listening(partial: ""))
+        #expect(harness.model.errorMessage == nil)
+    }
+    #endif
+
     @Test func voiceShortcutWaitsForTheRestoredChatAndStartsListeningOnce() async throws {
         let harness = Harness.withTwoBots(settings: ["selectedChatID": Int64(2)])
         let model = harness.model

@@ -3,7 +3,8 @@ import AppIntents
 import Foundation
 import WinstonCore
 
-struct OpenVoiceModeIntent: AppIntent {
+// Hands-free mode plays a listening cue and speaks replies. Let Siri yield audio to it.
+struct OpenVoiceModeIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Open Voice Mode"
     static let supportedModes: IntentModes = .foreground(.immediate)
 
