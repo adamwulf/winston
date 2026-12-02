@@ -33,6 +33,8 @@ struct VoiceModeTests {
         #expect(model.canStartRequestedVoiceMode)
         await model.startRequestedVoiceMode()
         #expect(!model.canStartRequestedVoiceMode)
+        try #require(model.voiceLoop.state == .listening(partial: ""))
+        try #require(harness.bed.recognizers.count == 1 && harness.bed.recognizer.isStarted)
 
         model.requestVoiceMode()
         await model.startRequestedVoiceMode()
@@ -48,6 +50,29 @@ struct VoiceModeTests {
         try #require(await harness.startAndLoadChats())
         #expect(!harness.model.canStartRequestedVoiceMode)
         #expect(!harness.model.isVoiceMode)
+    }
+
+    @Test func leavingTheForegroundDuringShortcutSetupCancelsTheMicrophoneStart() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.bed.whenRequestingPermissions = { model.appDidLeaveForeground() }
+
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode()
+
+        #expect(!model.isVoiceMode)
+        #expect(harness.bed.audio.engines.isEmpty)
+    }
+
+    @Test func dismissingAnAlertDoesNotStartARejectedVoiceShortcut() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        model.errorMessage = "Couldn't send."
+        #expect(!model.requestVoiceMode())
+        model.errorMessage = nil
+        #expect(!model.canStartRequestedVoiceMode)
     }
 
     @Test(arguments: [".", " . ", "\t.\n"])

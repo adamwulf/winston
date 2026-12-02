@@ -58,6 +58,7 @@ public final class AppModel {
     /// A notification tap or Siri request brings the chat back in front of its settings and pickers.
     public var chatOpenCount: Int { notificationOpenCount + voiceModeOpenCount }
     private var voiceModeRequested = false
+    @ObservationIgnored private var isStartingVoiceFromShortcut = false
     /// Shown inline, so a picker or preview closing cannot swallow a routing error alert.
     public var notificationErrorMessage: String?
     /// The bot chat shown in the chat screen. Persisted; reset to the first chat if it's no longer a bot chat.
@@ -85,7 +86,9 @@ public final class AppModel {
     /// each from when it is opened, while Winston copies it, until it is handed to TDLib for an
     /// agent or cancelled. One whose copy fails stays, to try again; one whose upload fails comes
     /// back in its place.
-    public private(set) var openedFiles: [OpenedFile] = []
+    public private(set) var openedFiles: [OpenedFile] = [] {
+        didSet { if !openedFiles.isEmpty { voiceModeRequested = false } }
+    }
     /// The agent the opened files are going to, while `sendOpenedFiles(to:)` runs.
     public private(set) var openedFilesSendingTo: ChatID?
     /// Why an opened file couldn't be sent, for the agent sheet, which stays open to show it.
@@ -213,7 +216,9 @@ public final class AppModel {
     /// stamps nor saves them.
     @ObservationIgnored private var isApplyingSyncedPronunciations = false
     /// A user-facing error from the last action. The chat screen shows it in an alert.
-    public var errorMessage: String?
+    public var errorMessage: String? {
+        didSet { if errorMessage != nil { voiceModeRequested = false } }
+    }
 
     /// Nil without credentials, and in previews. One instance for the app's lifetime: once started it must
     /// never be deallocated, because TDLib's client manager blocks while tearing down.
@@ -546,6 +551,7 @@ public final class AppModel {
         ])
         isAppActive = false
         voiceModeRequested = false
+        if isStartingVoiceFromShortcut && !voiceLoop.hasRunningPipeline { leaveVoiceMode() }
         sendOnlineStatus()
     }
 
@@ -1593,21 +1599,33 @@ public final class AppModel {
     // MARK: - Voice
 
     /// On a cold launch Siri can reach the model before Telegram restores the selected chat.
-    public func requestVoiceMode() {
+    @discardableResult
+    public func requestVoiceMode() -> Bool {
+        voiceModeRequested = false
         guard hasCredentials, startError == nil, authState == .starting || authState == .ready,
-              currentChat != nil || (!chatsLoaded && chatsError == nil) else { return }
+              !voiceModeRequestBlocked, currentChat != nil || (!chatsLoaded && chatsError == nil) else { return false }
         voiceModeOpenCount += 1
         voiceModeRequested = true
+        return true
+    }
+
+    /// The file recipient sheet and chat error alert need a decision from the user.
+    private var voiceModeRequestBlocked: Bool {
+        !openedFiles.isEmpty || openedFileError != nil || errorMessage != nil
     }
 
     public var canStartRequestedVoiceMode: Bool {
-        voiceModeRequested && authState == .ready && currentChat != nil && !voiceLoop.isPushToTalk
+        voiceModeRequested && authState == .ready && currentChat != nil && !voiceModeRequestBlocked
+            && !voiceLoop.isPushToTalk && !isStartingVoice && (voiceLoop.state == .off || voiceLoop.hasRunningPipeline)
     }
 
     /// The foreground chat calls this after any settings, picker or push-to-talk sheet closes.
     public func startRequestedVoiceMode() async {
         guard canStartRequestedVoiceMode else { return }
         voiceModeRequested = false
+        guard !voiceLoop.hasRunningPipeline else { return }
+        isStartingVoiceFromShortcut = true
+        defer { isStartingVoiceFromShortcut = false }
         await setVoiceMode(true)
     }
 

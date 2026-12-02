@@ -1,5 +1,6 @@
 #if os(iOS)
 import AppIntents
+import Foundation
 import WinstonCore
 
 struct OpenVoiceModeIntent: AppIntent {
@@ -10,9 +11,13 @@ struct OpenVoiceModeIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        model.requestVoiceMode()
+        guard model.requestVoiceMode() else { throw VoiceModeUnavailable() }
         return .result()
     }
+}
+
+private struct VoiceModeUnavailable: LocalizedError {
+    var errorDescription: String? { String(localized: "Open a bot chat in Winston and try again.") }
 }
 
 struct WinstonShortcuts: AppShortcutsProvider {

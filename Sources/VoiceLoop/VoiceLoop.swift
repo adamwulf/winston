@@ -147,8 +147,12 @@ public final class VoiceLoop {
     /// listening. Not while it is off, starting, or rebuilding its engine, when the start cue
     /// couldn't play and what was said would be lost.
     public var canTalk: Bool {
-        access(keyPath: \.canTalk)
-        return isPushToTalk && pipeline != nil
+        isPushToTalk && hasRunningPipeline
+    }
+    /// An interrupted loop still displays its listening state while it waits for audio to return.
+    public var hasRunningPipeline: Bool {
+        access(keyPath: \.hasRunningPipeline)
+        return pipeline != nil
     }
     /// Whether the microphone is muted, from the AirPods or the app's mute button: while voice
     /// mode runs, a press of the stem (the Digital Crown on AirPods Max) or `toggleInputMute()`
@@ -247,7 +251,7 @@ public final class VoiceLoop {
     @ObservationIgnored private var pipeline: Pipeline? {
         didSet {
             guard (oldValue == nil) != (pipeline == nil) else { return }
-            withMutation(keyPath: \.canTalk) {}
+            withMutation(keyPath: \.hasRunningPipeline) {}
         }
     }
     /// The pipeline playing the stop cue after `stop()`: it has stopped listening, and its engine

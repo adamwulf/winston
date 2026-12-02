@@ -77,7 +77,7 @@ struct ContentView: View {
     #if os(iOS)
     private var canOpenVoiceMode: Bool {
         model.canStartRequestedVoiceMode && scenePhase == .active
-            && !presentations.isShowingAny && !model.isPickingAgentForOpenedFiles
+            && !presentations.isShowingAny
     }
     #endif
 }
