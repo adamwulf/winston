@@ -36,8 +36,8 @@ struct SettingsView: View {
                 kokoroSection
                 pronunciationsLink
                 otherAudioSection
-                debugLogsSection
                 NotificationSettings()
+                debugLogsSection
                 logOutSection
                 modelDeletionSection
             }
