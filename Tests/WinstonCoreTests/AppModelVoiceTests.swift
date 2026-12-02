@@ -75,6 +75,35 @@ struct VoiceModeTests {
         #expect(!model.canStartRequestedVoiceMode)
     }
 
+    @Test func backgroundingStopsCaptureWhileTheShortcutRecognizerIsStarting() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        var stoppedDuringStart = false
+        harness.bed.whenRecognizerStarts = {
+            model.appDidLeaveForeground()
+            stoppedDuringStart = harness.bed.audio.engines.last?.isRunning == false
+        }
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode()
+        #expect(stoppedDuringStart)
+        #expect(!model.isVoiceMode)
+    }
+
+    @Test func repeatingTheShortcutDuringSetupHonorsASubsequentTextModeTap() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.bed.whenRequestingPermissions = {
+            #expect(model.requestVoiceMode())
+            await model.setVoiceMode(false)
+        }
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode()
+        #expect(!model.canStartRequestedVoiceMode)
+        #expect(!model.isVoiceMode)
+    }
+
     @Test(arguments: [".", " . ", "\t.\n"])
     func aLonePeriodIsSkippedAndTheNextSentenceIsSentToTheCurrentChat(_ period: String) async throws {
         let harness = Harness.withTwoBots()

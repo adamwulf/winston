@@ -257,6 +257,8 @@ public final class VoiceLoop {
     /// The pipeline playing the stop cue after `stop()`: it has stopped listening, and its engine
     /// runs only until the cue has played. Nil otherwise.
     @ObservationIgnored private var closingPipeline: Pipeline?
+    /// Already capturing input while the speech recognizer's asynchronous start finishes.
+    @ObservationIgnored private var startingPipeline: Pipeline?
     /// True while `start()` is running, so a second call doesn't start a second pipeline.
     @ObservationIgnored private var isStarting = false
     /// Bumped by every teardown (stop, rebuild, interruption), so a `start()` that one of
@@ -422,30 +424,31 @@ public final class VoiceLoop {
         let recognizer = try await environment.makeRecognizer()
         guard run == runID else { return }
 
-        var newPipeline: Pipeline?
+        let pipeline: Pipeline
         // When `recognizer.start(inputs:)` was called and returned, for the timeline log.
         var recognizerStart = (called: UInt64(0), returned: UInt64(0))
         do {
-            let pipeline = try makeRunningPipeline(analyzerFormat: recognizer.audioFormat, session: run)
-            newPipeline = pipeline
+            pipeline = try makeRunningPipeline(analyzerFormat: recognizer.audioFormat, session: run)
+            startingPipeline = pipeline
             // Microphone buffers queue in `pipeline.inputs` until the recognizer starts reading.
             recognizerStart.called = TimelineClock.now()
             try await recognizer.start(inputs: pipeline.inputs)
             recognizerStart.returned = TimelineClock.now()
         } catch {
-            newPipeline?.tearDown()
+            startingPipeline?.tearDown()
+            startingPipeline = nil
             await recognizer.cancel()
+            guard run == runID else { return }
             Self.deactivateAudioSession()
             throw error
         }
-        guard let pipeline = newPipeline, run == runID else {
-            // stop() or an interruption came while the recognizer was starting.
-            newPipeline?.tearDown()
+        guard run == runID else {
+            // The teardown already stopped the engine while the recognizer was starting.
             await recognizer.cancel()
-            Self.deactivateAudioSession()
             return
         }
 
+        startingPipeline = nil
         pipeline.recognizer = recognizer
         self.pipeline = pipeline
         resumeAfterInterruption = false
@@ -1253,6 +1256,8 @@ public final class VoiceLoop {
     /// another way.
     private func tearDown(_ kind: Teardown, playingStopCue: Bool = true) {
         runID += 1
+        startingPipeline?.tearDown()
+        startingPipeline = nil
         if kind == .rebuild, let currentSpeech {
             speechQueue.insert(currentSpeech.text, at: 0)
         }

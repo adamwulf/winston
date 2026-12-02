@@ -87,7 +87,7 @@ public final class AppModel {
     /// agent or cancelled. One whose copy fails stays, to try again; one whose upload fails comes
     /// back in its place.
     public private(set) var openedFiles: [OpenedFile] = [] {
-        didSet { if !openedFiles.isEmpty { voiceModeRequested = false } }
+        didSet { if !openedFiles.isEmpty { cancelVoiceModeLaunch() } }
     }
     /// The agent the opened files are going to, while `sendOpenedFiles(to:)` runs.
     public private(set) var openedFilesSendingTo: ChatID?
@@ -217,7 +217,7 @@ public final class AppModel {
     @ObservationIgnored private var isApplyingSyncedPronunciations = false
     /// A user-facing error from the last action. The chat screen shows it in an alert.
     public var errorMessage: String? {
-        didSet { if errorMessage != nil { voiceModeRequested = false } }
+        didSet { if errorMessage != nil { cancelVoiceModeLaunch() } }
     }
 
     /// Nil without credentials, and in previews. One instance for the app's lifetime: once started it must
@@ -550,8 +550,7 @@ public final class AppModel {
             "newestShownIDs": newestShownIDs,
         ])
         isAppActive = false
-        voiceModeRequested = false
-        if isStartingVoiceFromShortcut && !voiceLoop.hasRunningPipeline { leaveVoiceMode() }
+        cancelVoiceModeLaunch()
         sendOnlineStatus()
     }
 
@@ -754,7 +753,7 @@ public final class AppModel {
 
     private func handle(_ state: AuthState) {
         authState = state
-        if state != .starting && state != .ready { voiceModeRequested = false }
+        if state != .starting && state != .ready { cancelVoiceModeLaunch() }
         pushRegistration.setAuthorized(state == .ready)
         switch state {
         case .ready:
@@ -817,7 +816,7 @@ public final class AppModel {
             "messageShown": notification.messageID.map { isShown($0, in: notification.chatID) }?.description ?? "unknown",
         ])
         notificationOpenCount += 1
-        voiceModeRequested = false
+        cancelVoiceModeLaunch()
         notificationErrorMessage = nil
         pendingNotification = notification
         start()
@@ -1605,7 +1604,8 @@ public final class AppModel {
         guard hasCredentials, startError == nil, authState == .starting || authState == .ready,
               !voiceModeRequestBlocked, currentChat != nil || (!chatsLoaded && chatsError == nil) else { return false }
         voiceModeOpenCount += 1
-        voiceModeRequested = true
+        // A second invocation during the same hands-free start is already being served.
+        voiceModeRequested = !(isStartingVoice && isVoiceMode && !voiceLoop.isPushToTalk)
         return true
     }
 
@@ -1627,6 +1627,20 @@ public final class AppModel {
         isStartingVoiceFromShortcut = true
         defer { isStartingVoiceFromShortcut = false }
         await setVoiceMode(true)
+        if isStartingVoiceFromShortcut && isVoiceMode && !voiceLoop.hasRunningPipeline {
+            // An interruption took the audio session before the first start completed. End its
+            // automatic resume as well; a future call ending mustn't start this first recording.
+            cancelVoiceModeLaunch()
+            errorMessage = "Voice mode was interrupted before listening started. Please try again."
+        }
+    }
+
+    private func cancelVoiceModeLaunch() {
+        voiceModeRequested = false
+        if isStartingVoiceFromShortcut && !voiceLoop.hasRunningPipeline {
+            isStartingVoiceFromShortcut = false
+            if isVoiceMode { leaveVoiceMode() }
+        }
     }
 
     /// Switches between text and voice mode. Starting voice mode can fail, for example without mic permission.
@@ -1660,6 +1674,8 @@ public final class AppModel {
                 errorMessage = userMessage(for: error)
             }
         } else {
+            voiceModeRequested = false
+            isStartingVoiceFromShortcut = false
             leaveVoiceMode()
         }
     }
@@ -1691,7 +1707,8 @@ public final class AppModel {
             // The sheet's dismissal also comes once voice mode has ended without it, as after a
             // change of audio devices. Stopping the loop again then could cut off its stop cue.
             guard isVoiceMode || voiceLoop.isPushToTalk else { return }
-            await setVoiceMode(false)
+            // A shortcut may be waiting for this sheet to close before starting hands-free.
+            leaveVoiceMode()
         }
     }
 
