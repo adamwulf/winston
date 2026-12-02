@@ -7,11 +7,12 @@ Follow the [provider and signing setup](../README.md#provider-and-signing-setup)
 
 ## Check the signed archive and export
 
-A signed Release archive must succeed, and its app must carry the entitlement:
+Sign in to Xcode with a developer account that can refresh the provisioning profiles.
+Archive the Release build and inspect its signed entitlements.
 
 ```sh
 xcodebuild archive -project App/Winston.xcodeproj -scheme Winston -configuration Release \
-  -destination generic/platform=iOS -derivedDataPath DerivedData \
+  -destination generic/platform=iOS -derivedDataPath DerivedData -allowProvisioningUpdates \
   -archivePath DerivedData/Archives/Winston-iOS.xcarchive
 codesign -d --entitlements - \
   DerivedData/Archives/Winston-iOS.xcarchive/Products/Applications/Winston.app
@@ -28,14 +29,20 @@ xcodebuild -exportArchive -archivePath DerivedData/Archives/Winston-iOS.xcarchiv
 ```
 
 `-allowProvisioningUpdates` lets Xcode create the App Store profile in the developer
-account. The exported app's `aps-environment` must be `production`, matching the
-`TelegramPushEnvironment` in its Info.plist.
+account. Unpack the exported IPA into an empty directory and check the shipped app.
+Its signed `aps-environment` and its `TelegramPushEnvironment` must both be `production`.
+
+```sh
+unzip -q DerivedData/Export/*.ipa -d DerivedData/Export/inspection
+codesign -d --entitlements - DerivedData/Export/inspection/Payload/Winston.app
+plutil -extract TelegramPushEnvironment raw DerivedData/Export/inspection/Payload/Winston.app/Info.plist
+```
 
 ## Check it on Xcode Cloud and a device
 
 1. Push, and check that the iOS archive's "Exporting for App Store Distribution" step
    passes and the build reaches TestFlight. If it fails, download the logs artifact and
    look in `xcodebuild-export-archive.log` for a `doesn't include ... entitlement` line.
-2. Install the TestFlight build on an iPhone, log in, enable notifications, and background
-   Winston. Have an unmuted bot send a message. Verify that iOS presents the alert and
-   tapping it opens that bot's conversation.
+2. Install the TestFlight build on an iPhone, log in, enable notifications, select a different
+   chat, and background Winston. Have an unmuted bot send a message. Verify that iOS presents
+   the alert and tapping it opens that bot's conversation.

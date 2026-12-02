@@ -56,11 +56,13 @@ voice mode; background speech still requires an already active voice session.
 2. Create an **Apple Push Notification service SSL (Sandbox & Production)** certificate
    for that App ID using a certificate signing request from your Mac. Install it in
    Keychain Access, export the certificate with its private key as a `.p12`, then convert
-   that identity to PEM. Upload the PEM for the environments you use in the iOS Telegram
-   application that owns `TG_API_ID`. Keep the private key out of the app and
-   repository.[^1][^3] [Apple certificate
-   instructions](https://developer.apple.com/help/account/capabilities/communicate-with-apns-using-a-tls-certificate/)
-   · [Telegram application settings](https://my.telegram.org/apps)
+   that identity to PEM with the certificate and unencrypted private key. For example, in
+   a private directory outside the repository, run
+   `openssl pkcs12 -in Winston-APNs.p12 -nodes -out Winston-APNs.pem`.
+   In the iOS Telegram application that owns `TG_API_ID`, upload the dual-environment PEM
+   in both the Development and Production certificate fields. Save and check that both
+   uploads were accepted.[^1][^3]
+   [Apple certificate instructions](https://developer.apple.com/help/account/capabilities/communicate-with-apns-using-a-tls-certificate/) · [Telegram APNs certificate form](https://my.telegram.org/apps/apns_cert)
 3. The iOS app uses `PUSH_ENVIRONMENT` for both `aps-environment` and the environment it
    registers with Telegram. Debug defaults to `development` and Release to `production`.
    Override with `PUSH_ENVIRONMENT=development` for a development-signed Release install
@@ -68,9 +70,9 @@ voice mode; background speech still requires an already active voice session.
    the signed entitlement with `TelegramPushEnvironment` in the app’s Info.plist. Both
    must be `production` for TestFlight.
 4. On an iPhone, log in, choose Settings → Notifications → Enable Notifications, and allow
-   alerts. Background Winston and have an unmuted bot send a message. Verify that the
-   alert arrives and tapping it opens the bot chat. Repeat with TestFlight to check
-   production delivery.
+   alerts. Select a different chat, background Winston, and have an unmuted bot send a
+   message. Verify that the alert arrives and tapping it opens the bot chat. Repeat with
+   TestFlight to check production delivery.
 
 ### Verification
 
