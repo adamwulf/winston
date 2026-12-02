@@ -405,14 +405,13 @@ public final class VoiceLoop {
             try await startPipeline(run: run)
         } catch {
             // A start that stop() or an interruption overtook leaves the state to them.
-            if run == runID {
-                let queued = speechQueue
-                tearDown(.stop)
-                if isForegroundRetry {
-                    // Replies keep queueing for the resume on a later end of the interruption.
-                    resumeAfterInterruption = true
-                    speechQueue = queued
-                }
+            guard run == runID else { return }
+            let queued = speechQueue
+            tearDown(.stop)
+            if isForegroundRetry {
+                // Replies keep queueing for the resume on a later end of the interruption.
+                resumeAfterInterruption = true
+                speechQueue = queued
             }
             throw error
         }
@@ -421,6 +420,7 @@ public final class VoiceLoop {
     /// The body of `start()`. Returns quietly if `runID` moves on while it waits.
     private func startPipeline(run: Int) async throws {
         try await environment.requestPermissions()
+        guard run == runID else { return }
         let recognizer = try await environment.makeRecognizer()
         guard run == runID else { return }
 

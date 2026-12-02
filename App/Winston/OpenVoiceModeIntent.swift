@@ -11,13 +11,22 @@ struct OpenVoiceModeIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard model.requestVoiceMode() else { throw VoiceModeUnavailable() }
+        guard model.requestVoiceMode() else {
+            throw model.voiceModeRequestBlocked ? VoiceModeUnavailable.pendingDecision : .needsChat
+        }
         return .result()
     }
 }
 
-private struct VoiceModeUnavailable: LocalizedError {
-    var errorDescription: String? { String(localized: "Open a bot chat in Winston and try again.") }
+private enum VoiceModeUnavailable: LocalizedError {
+    case pendingDecision, needsChat
+
+    var errorDescription: String? {
+        switch self {
+        case .pendingDecision: String(localized: "Finish the open dialog in Winston, then try again.")
+        case .needsChat: String(localized: "Open a bot chat in Winston and try again.")
+        }
+    }
 }
 
 struct WinstonShortcuts: AppShortcutsProvider {

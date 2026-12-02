@@ -23,7 +23,7 @@ struct VoiceModeTests {
     @Test func voiceShortcutWaitsForTheRestoredChatAndStartsListeningOnce() async throws {
         let harness = Harness.withTwoBots(settings: ["selectedChatID": Int64(2)])
         let model = harness.model
-        model.requestVoiceMode()
+        try #require(model.requestVoiceMode())
         #expect(!model.canStartRequestedVoiceMode)
         await model.startRequestedVoiceMode()
         #expect(!model.isVoiceMode)
@@ -36,7 +36,7 @@ struct VoiceModeTests {
         try #require(model.voiceLoop.state == .listening(partial: ""))
         try #require(harness.bed.recognizers.count == 1 && harness.bed.recognizer.isStarted)
 
-        model.requestVoiceMode()
+        try #require(model.requestVoiceMode())
         await model.startRequestedVoiceMode()
         #expect(model.voiceLoop.state == .listening(partial: ""))
         #expect(harness.bed.recognizers.count == 1)
@@ -57,11 +57,13 @@ struct VoiceModeTests {
         try #require(await harness.startAndLoadChats())
         let model = harness.model
         harness.bed.whenRequestingPermissions = { model.appDidLeaveForeground() }
+        harness.bed.permissionError = .microphonePermissionDenied
 
         try #require(model.requestVoiceMode())
         await model.startRequestedVoiceMode()
 
         #expect(!model.isVoiceMode)
+        #expect(model.errorMessage == nil)
         #expect(harness.bed.audio.engines.isEmpty)
     }
 

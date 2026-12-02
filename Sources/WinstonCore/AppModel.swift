@@ -1610,7 +1610,7 @@ public final class AppModel {
     }
 
     /// The file recipient sheet and chat error alert need a decision from the user.
-    private var voiceModeRequestBlocked: Bool {
+    public var voiceModeRequestBlocked: Bool {
         !openedFiles.isEmpty || openedFileError != nil || errorMessage != nil
     }
 
