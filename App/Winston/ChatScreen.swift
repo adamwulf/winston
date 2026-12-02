@@ -38,7 +38,7 @@ struct ChatScreen: View {
         .sheet(isPresented: $showingSettings) {
             SettingsView()
         }
-        .onChange(of: model.notificationOpenCount) {
+        .onChange(of: model.chatOpenCount) {
             showingSettings = false
         }
         // A file Adam opened, so its agent sheet can show.

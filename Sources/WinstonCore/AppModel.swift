@@ -54,6 +54,11 @@ public final class AppModel {
     public private(set) var chatsError: String?
     /// Each notification tap dismisses the iOS settings sheet, even for the same chat.
     public private(set) var notificationOpenCount = 0
+    private var voiceModeOpenCount = 0
+    /// A notification tap or Siri request brings the chat back in front of its settings and pickers.
+    public var chatOpenCount: Int { notificationOpenCount + voiceModeOpenCount }
+    private var voiceModeRequested = false
+    @ObservationIgnored private var isStartingVoiceFromShortcut = false
     /// Shown inline, so a picker or preview closing cannot swallow a routing error alert.
     public var notificationErrorMessage: String?
     /// The bot chat shown in the chat screen. Persisted; reset to the first chat if it's no longer a bot chat.
@@ -81,7 +86,9 @@ public final class AppModel {
     /// each from when it is opened, while Winston copies it, until it is handed to TDLib for an
     /// agent or cancelled. One whose copy fails stays, to try again; one whose upload fails comes
     /// back in its place.
-    public private(set) var openedFiles: [OpenedFile] = []
+    public private(set) var openedFiles: [OpenedFile] = [] {
+        didSet { if !openedFiles.isEmpty { cancelVoiceModeLaunch() } }
+    }
     /// The agent the opened files are going to, while `sendOpenedFiles(to:)` runs.
     public private(set) var openedFilesSendingTo: ChatID?
     /// Why an opened file couldn't be sent, for the agent sheet, which stays open to show it.
@@ -209,7 +216,9 @@ public final class AppModel {
     /// stamps nor saves them.
     @ObservationIgnored private var isApplyingSyncedPronunciations = false
     /// A user-facing error from the last action. The chat screen shows it in an alert.
-    public var errorMessage: String?
+    public var errorMessage: String? {
+        didSet { if errorMessage != nil { cancelVoiceModeLaunch() } }
+    }
 
     /// Nil without credentials, and in previews. One instance for the app's lifetime: once started it must
     /// never be deallocated, because TDLib's client manager blocks while tearing down.
@@ -541,6 +550,7 @@ public final class AppModel {
             "newestShownIDs": newestShownIDs,
         ])
         isAppActive = false
+        cancelVoiceModeLaunch()
         sendOnlineStatus()
     }
 
@@ -691,6 +701,7 @@ public final class AppModel {
             } catch {
                 Self.log.error("Telegram start failed", error.logContext())
                 startError = userMessage(for: error)
+                voiceModeRequested = false
             }
         }
     }
@@ -742,6 +753,7 @@ public final class AppModel {
 
     private func handle(_ state: AuthState) {
         authState = state
+        if state != .starting && state != .ready { cancelVoiceModeLaunch() }
         pushRegistration.setAuthorized(state == .ready)
         switch state {
         case .ready:
@@ -804,6 +816,7 @@ public final class AppModel {
             "messageShown": notification.messageID.map { isShown($0, in: notification.chatID) }?.description ?? "unknown",
         ])
         notificationOpenCount += 1
+        cancelVoiceModeLaunch()
         notificationErrorMessage = nil
         pendingNotification = notification
         start()
@@ -905,6 +918,7 @@ public final class AppModel {
             if currentChat == nil {
                 selectedChatID = chats.first?.id
             }
+            if currentChat == nil { voiceModeRequested = false }
             // Use this fresh snapshot immediately when it contains the tapped bot.
             // Only an unresolved target needs the queued refresh after history loads.
             if !reloadChatsForNotification || pendingNotification.map({ isBotChat($0.chatID) }) == true {
@@ -914,6 +928,7 @@ public final class AppModel {
             Self.log.error("loading bot chats failed", error.logContext())
             guard generation == sessionGeneration else { return }
             chatsError = userMessage(for: error)
+            if currentChat == nil { voiceModeRequested = false }
             return
         }
         guard generation == sessionGeneration else { return }
@@ -1582,6 +1597,52 @@ public final class AppModel {
 
     // MARK: - Voice
 
+    /// On a cold launch Siri can reach the model before Telegram restores the selected chat.
+    @discardableResult
+    public func requestVoiceMode() -> Bool {
+        voiceModeRequested = false
+        guard hasCredentials, startError == nil, authState == .starting || authState == .ready,
+              !voiceModeRequestBlocked, currentChat != nil || (!chatsLoaded && chatsError == nil) else { return false }
+        voiceModeOpenCount += 1
+        // A second invocation during the same hands-free start is already being served.
+        voiceModeRequested = !(isStartingVoice && isVoiceMode && !voiceLoop.isPushToTalk)
+        return true
+    }
+
+    /// The file recipient sheet and chat error alert need a decision from the user.
+    public var voiceModeRequestBlocked: Bool {
+        !openedFiles.isEmpty || openedFileError != nil || errorMessage != nil
+    }
+
+    public var canStartRequestedVoiceMode: Bool {
+        voiceModeRequested && authState == .ready && currentChat != nil && !voiceModeRequestBlocked
+            && !voiceLoop.isPushToTalk && !isStartingVoice && (voiceLoop.state == .off || voiceLoop.hasRunningPipeline)
+    }
+
+    /// The foreground chat calls this after any settings, picker or push-to-talk sheet closes.
+    public func startRequestedVoiceMode() async {
+        guard canStartRequestedVoiceMode else { return }
+        voiceModeRequested = false
+        guard !voiceLoop.hasRunningPipeline else { return }
+        isStartingVoiceFromShortcut = true
+        defer { isStartingVoiceFromShortcut = false }
+        await setVoiceMode(true)
+        if isStartingVoiceFromShortcut && isVoiceMode && !voiceLoop.hasRunningPipeline {
+            // An interruption took the audio session before the first start completed. End its
+            // automatic resume as well; a future call ending mustn't start this first recording.
+            cancelVoiceModeLaunch()
+            errorMessage = "Voice mode was interrupted before listening started. Please try again."
+        }
+    }
+
+    private func cancelVoiceModeLaunch() {
+        voiceModeRequested = false
+        if isStartingVoiceFromShortcut && !voiceLoop.hasRunningPipeline {
+            isStartingVoiceFromShortcut = false
+            if isVoiceMode { leaveVoiceMode() }
+        }
+    }
+
     /// Switches between text and voice mode. Starting voice mode can fail, for example without mic permission.
     /// Turning it on again while already in voice mode resumes a loop that turned itself off.
     public func setVoiceMode(_ on: Bool) async {
@@ -1596,23 +1657,30 @@ public final class AppModel {
             guard voiceLoop.state == .off, !isStartingVoice else { return }
             isStartingVoice = true
             defer { isStartingVoice = false }
-            do {
-                var offCount: Int
-                repeat {
-                    offCount = voiceModeOffCount
+            var offCount: Int
+            repeat {
+                offCount = voiceModeOffCount
+                let startedFromShortcut = isStartingVoiceFromShortcut
+                do {
                     try await voiceLoop.start()
-                    // Turning voice mode off stops the loop, which makes a start() in progress give up. If it
-                    // was turned back on since, start again.
-                } while isVoiceMode && voiceModeOffCount != offCount
-                // Voice mode may have been turned off while start() waited for permission.
-                if !isVoiceMode { voiceLoop.stop() }
-            } catch {
-                Self.log.error("starting voice mode failed", error.logContext())
-                voiceLoop.isPushToTalk = false
-                isVoiceMode = false
-                errorMessage = userMessage(for: error)
-            }
+                } catch {
+                    // A newer off-and-on gets its own attempt even if the old start failed.
+                    if isVoiceMode && voiceModeOffCount != offCount { continue }
+                    // A cancelled Siri request may already be showing another alert. Its
+                    // caller handles an interruption that occurred before listening started.
+                    if startedFromShortcut && (!isStartingVoiceFromShortcut || voiceLoop.state != .off) { return }
+                    Self.log.error("starting voice mode failed", error.logContext())
+                    voiceLoop.isPushToTalk = false
+                    isVoiceMode = false
+                    errorMessage = userMessage(for: error)
+                    return
+                }
+            } while isVoiceMode && voiceModeOffCount != offCount
+            // Voice mode may have been turned off while start() waited for permission.
+            if !isVoiceMode { voiceLoop.stop() }
         } else {
+            voiceModeRequested = false
+            isStartingVoiceFromShortcut = false
             leaveVoiceMode()
         }
     }
@@ -1644,7 +1712,8 @@ public final class AppModel {
             // The sheet's dismissal also comes once voice mode has ended without it, as after a
             // change of audio devices. Stopping the loop again then could cut off its stop cue.
             guard isVoiceMode || voiceLoop.isPushToTalk else { return }
-            await setVoiceMode(false)
+            // A shortcut may be waiting for this sheet to close before starting hands-free.
+            leaveVoiceMode()
         }
     }
 

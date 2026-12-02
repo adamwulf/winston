@@ -20,6 +20,110 @@ private let airPods = AudioDevices(
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct VoiceModeTests {
+    @Test func voiceShortcutWaitsForTheRestoredChatAndStartsListeningOnce() async throws {
+        let harness = Harness.withTwoBots(settings: ["selectedChatID": Int64(2)])
+        let model = harness.model
+        try #require(model.requestVoiceMode())
+        #expect(!model.canStartRequestedVoiceMode)
+        await model.startRequestedVoiceMode()
+        #expect(!model.isVoiceMode)
+
+        try #require(await harness.startAndLoadChats())
+        #expect(model.currentChat?.id == ChatID(2))
+        #expect(model.canStartRequestedVoiceMode)
+        await model.startRequestedVoiceMode()
+        #expect(!model.canStartRequestedVoiceMode)
+        try #require(model.voiceLoop.state == .listening(partial: ""))
+        try #require(harness.bed.recognizers.count == 1 && harness.bed.recognizer.isStarted)
+
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode()
+        #expect(model.voiceLoop.state == .listening(partial: ""))
+        #expect(harness.bed.recognizers.count == 1)
+    }
+
+    @Test func leavingTheForegroundDropsAPendingVoiceShortcut() async throws {
+        let harness = Harness.withTwoBots()
+        harness.model.requestVoiceMode()
+        harness.model.appDidLeaveForeground()
+
+        try #require(await harness.startAndLoadChats())
+        #expect(!harness.model.canStartRequestedVoiceMode)
+        #expect(!harness.model.isVoiceMode)
+    }
+
+    @Test func leavingTheForegroundDuringShortcutSetupCancelsTheMicrophoneStart() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.bed.whenRequestingPermissions = { model.appDidLeaveForeground() }
+        harness.bed.permissionError = .microphonePermissionDenied
+
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode()
+
+        #expect(!model.isVoiceMode)
+        #expect(model.errorMessage == nil)
+        #expect(harness.bed.audio.engines.isEmpty)
+    }
+
+    @Test func dismissingAnAlertDoesNotStartARejectedVoiceShortcut() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        model.errorMessage = "Couldn't send."
+        #expect(!model.requestVoiceMode())
+        model.errorMessage = nil
+        #expect(!model.canStartRequestedVoiceMode)
+    }
+
+    @Test func backgroundingStopsCaptureWhileTheShortcutRecognizerIsStarting() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        var stoppedDuringStart = false
+        harness.bed.whenRecognizerStarts = {
+            model.appDidLeaveForeground()
+            stoppedDuringStart = harness.bed.audio.engines.last?.isRunning == false
+        }
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode()
+        #expect(stoppedDuringStart)
+        #expect(!model.isVoiceMode)
+    }
+
+    @Test func repeatingTheShortcutDuringSetupHonorsASubsequentTextModeTap() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.bed.whenRequestingPermissions = {
+            #expect(model.requestVoiceMode())
+            await model.setVoiceMode(false)
+        }
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode()
+        #expect(!model.canStartRequestedVoiceMode)
+        #expect(!model.isVoiceMode)
+    }
+
+    @Test func aNewManualStartSurvivesTheCancelledShortcutsPermissionError() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
+        let model = harness.model
+        let bed = harness.bed
+        bed.whenRequestingPermissions = { [weak bed] in
+            bed?.permissionError = .microphonePermissionDenied
+            bed?.whenRequestingPermissions = { [weak bed] in bed?.permissionError = nil }
+            await model.setVoiceMode(false)
+            await model.setVoiceMode(true)
+        }
+
+        try #require(model.requestVoiceMode())
+        await model.startRequestedVoiceMode()
+        #expect(model.errorMessage == nil)
+        #expect(model.voiceLoop.hasRunningPipeline)
+    }
+
     @Test(arguments: [".", " . ", "\t.\n"])
     func aLonePeriodIsSkippedAndTheNextSentenceIsSentToTheCurrentChat(_ period: String) async throws {
         let harness = Harness.withTwoBots()

@@ -4,6 +4,9 @@ A personal iOS and Mac app for talking to Claude bots over Telegram, with a text
 mode, a hands-free voice mode, and [push-to-talk](#push-to-talk). See
 [PLAN.md](PLAN.md) for the design.
 
+On iPhone and iPad, say “Siri, open Winston in voice mode” to start hands-free
+listening in the selected bot chat. Sign in to Telegram and open a bot chat first.
+
 ## Layout
 
 - `Package.swift`: library targets `TelegramLink` (TDLibKit wrapper),
