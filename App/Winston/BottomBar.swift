@@ -195,9 +195,9 @@ struct BottomBar: View {
     /// Sends the text exactly as typed, so slash commands work. Puts it back if sending fails.
     private func send() {
         #if os(iOS)
-        // Stops dictation first, which otherwise wrote the words back after the draft was cleared, so a
-        // dictated message stayed in the field and was sent again on the next tap. It also commits what
-        // the keyboard is still composing, so the draft holds the text that is sent.
+        // Stops dictation first. Left running, it wrote the words back after the draft was cleared, so a
+        // dictated message stayed in the field and was sent again on the next tap. This also commits
+        // what an input method is still composing, so the draft holds the text the keyboard commits.
         if isEditingDraft {
             KeyboardInput.finish()
         }
