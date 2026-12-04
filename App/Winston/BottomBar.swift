@@ -19,6 +19,7 @@ struct BottomBar: View {
     @State private var pickerChatOpenCount = 0
     @State private var isShowingPushToTalk = false
     #if os(iOS)
+    @FocusState private var isEditingDraft: Bool
     @State private var isPickingPhoto = false
     @State private var photoItem: PhotosPickerItem?
     #endif
@@ -125,6 +126,9 @@ struct BottomBar: View {
         TextField("Message", text: $draft, axis: .vertical)
             .lineLimit(1...5)
             .textFieldStyle(.roundedBorder)
+            #if os(iOS)
+            .focused($isEditingDraft)
+            #endif
             .onSubmit(send)
 
         Button("Send", systemImage: "arrow.up.circle.fill", action: send)
@@ -190,6 +194,14 @@ struct BottomBar: View {
 
     /// Sends the text exactly as typed, so slash commands work. Puts it back if sending fails.
     private func send() {
+        #if os(iOS)
+        // Stops dictation first, which otherwise wrote the words back after the draft was cleared, so a
+        // dictated message stayed in the field and was sent again on the next tap. It also commits what
+        // the keyboard is still composing, so the draft holds the text that is sent.
+        if isEditingDraft {
+            KeyboardInput.finish()
+        }
+        #endif
         guard canSend else { return }
         let text = draft
         draft = ""
