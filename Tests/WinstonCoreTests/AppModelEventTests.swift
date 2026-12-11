@@ -28,6 +28,19 @@ struct EventTests {
         #expect(model.messages[ChatID(2)]?.map(\.text) == ["The coordinator is offline."])
     }
 
+    @Test func aBotRenamedWhileTheAppIsOpenShowsItsNewNameInOrder() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        #expect(model.chats.map(\.title) == ["Home", "Laptop"])
+
+        harness.fake.renameChat(1, to: "Zed 🟢")
+        harness.fake.renameChat(9, to: "Not a bot")
+
+        #expect(await eventually { model.chats.map(\.title) == ["Laptop", "Zed 🟢"] })
+        #expect(model.chats.first { $0.id == ChatID(1) }?.username == "home_bot")
+    }
+
     @Test func eventsForAChatThatIsNotABotChatAreIgnored() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())

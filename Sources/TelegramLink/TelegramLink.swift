@@ -388,6 +388,8 @@ public actor TelegramLink {
             ))
         case .updateChatAction(let update):
             handleChatAction(update.action, in: ChatID(update.chatId))
+        case .updateChatTitle(let update):
+            eventContinuation.yield(.titleChanged(chat: ChatID(update.chatId), title: update.title))
         case .updateMessageSendSucceeded(let update):
             eventContinuation.yield(.sendSucceeded(
                 chat: ChatID(update.message.chatId),
