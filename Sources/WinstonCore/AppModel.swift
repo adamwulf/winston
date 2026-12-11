@@ -1026,6 +1026,12 @@ public final class AppModel {
             } else {
                 typingChats.remove(chat)
             }
+        case .titleChanged(let chat, let title):
+            // The picker is sorted by title, so keep it sorted after a rename.
+            guard let index = chats.firstIndex(where: { $0.id == chat }), chats[index].title != title else { return }
+            var renamed = chats
+            renamed[index].title = title
+            chats = renamed.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         case .sendSucceeded(let chat, let oldID, let message):
             settleUpload(of: PendingMessage(chat: chat, id: oldID), .sent)
             guard isBotChat(chat) else { return }

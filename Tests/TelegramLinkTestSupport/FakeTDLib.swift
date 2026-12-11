@@ -242,6 +242,11 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
         send(.updateNewMessage(UpdateNewMessage(message: message)))
     }
 
+    /// The chat's title changes: for a bot chat, the bot was renamed.
+    package func renameChat(_ chatID: Int64, to title: String) {
+        send(.updateChatTitle(UpdateChatTitle(chatId: chatID, title: title)))
+    }
+
     /// The bot starts typing, or with `false` stops.
     package func setTyping(_ isTyping: Bool, in chatID: Int64) {
         send(.updateChatAction(UpdateChatAction(
