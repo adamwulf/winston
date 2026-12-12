@@ -558,11 +558,26 @@ struct KokoroText {
         let words = CompoundWords.split(sentence, includingLowercaseWordsWhere: { word in
             !acronyms.isKnown(word.lowercased())
         })
+        // Em dashes become periods before the other dashes are spaced, and before name dots and
+        // numbers are read, so neither mistakes the new period for part of a name or a decimal.
+        let ended = Self.endingSentencesAtEmDashes(in: words)
         // Mark name dots before spelling out the digits beside them.
-        let dotted = Self.expandingDots(in: SpokenDashes.spaced(words))
+        let dotted = Self.expandingDots(in: SpokenDashes.spaced(ended))
         let expanded = numbers.spelledOut(dotted)
         return acronyms.spelledOut(expanded)
     }
+
+    /// `text` with each em dash a period, so Kokoro ends a sentence there, rather than pausing
+    /// oddly as it does at an em dash said as a space: "now—or later" is "now. or later". The
+    /// spaces around an em dash, and any em dash beside it, go with it, and a space follows the
+    /// period unless it ends the text, so that "a.b" or "3.5" never results.
+    static func endingSentencesAtEmDashes(in text: String) -> String {
+        text.replacing(emDashes) { match in
+            match.range.upperBound == text.endIndex ? "." : ". "
+        }
+    }
+
+    private static var emDashes: Regex<Substring> { #/\s*—[\s—]*/# }
 
     /// `text`'s sentences, in order, one line at a time: Kokoro renders a sentence at a time, so
     /// the first can start playing while the rest are rendered. Lines without punctuation, such
