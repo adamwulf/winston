@@ -22,9 +22,19 @@ import Testing
     }
 
     @Test func aPronunciationCanMatchAPhraseInASplitIdentifier() {
-        let pronunciations = [("Integration", "combined"), ("Integration Tests!", "checks!"), ("Done", "Finished")]
+        let pronunciations = [("Integration", "combined"), ("Integration Tests", "checks"), ("Done", "Finished")]
 
         #expect(say("✅ AllumeSyncIntegrationTests! Done.", with: pronunciations) == "✅ Allume Sync checks! Finished.")
+    }
+
+    @Test func anUnmatchedIdentifierKeepsItsSentenceBoundary() {
+        let said = say("Open SalesDept. Then run AllumeSyncIntegrationTests.", with: [("Allume", "Ah loom")])
+        let kokoro = KokoroText(dictionaryWords: [])
+
+        #expect(KokoroText.sentences(in: said).map(kokoro.spoken) == [
+            "Open Sales Dept.",
+            "Then run Ah loom Sync Integration Tests.",
+        ])
     }
 
     @Test func aReplacementIsNotLookedThroughForWords() {
@@ -78,6 +88,13 @@ import Testing
 
         // The longer word matches only with its case, so in lowercase the shorter one matches.
         #expect(say("New York City, new york city", with: [city, state]) == "the city, NY city")
+    }
+
+    @Test func anUnresolvedCaselessIdentifierMatchDoesNotBlockItsParts() {
+        let full = Pronunciation(word: "StraßeMap", replacement: "street chart", matchesCase: false)
+        let part = Pronunciation(word: "Map", replacement: "chart")
+
+        #expect(say("StrasseMap", with: [full, part]) == "Strasse chart")
     }
 
     @Test func ofTwoThatMatchTheSameTextTheFirstCounts() {

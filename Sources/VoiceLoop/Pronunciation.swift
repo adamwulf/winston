@@ -142,8 +142,8 @@ struct PronunciationReplacer {
     }
 
     /// `original` with each word replaced. Matches in the original text take priority, then
-    /// matches in the text with its remaining compound words split. A replacement is not itself
-    /// looked through for words.
+    /// matches in the pieces of the remaining compounds that start with a capital. A replacement
+    /// is not itself looked through for words.
     ///
     /// Placeholders never touch a letter or digit: a space goes between them and another
     /// replacement that would ("👏👏" said as two placeholders), or they would read as one word.
@@ -153,7 +153,7 @@ struct PronunciationReplacer {
     /// the word, as a respelling does.
     func replaced(in original: String) -> String {
         guard let pattern else { return original }
-        let (text, matches) = Self.textAndMatches(in: original, with: pattern)
+        let (text, matches) = textAndMatches(in: original, with: pattern)
         var result = ""
         // Whether `result` ends with a placeholder.
         var endsWithPlaceholder = false
@@ -175,7 +175,7 @@ struct PronunciationReplacer {
             guard let range = Range(match, in: text) else { continue }
             let word = String(text[range])
             let matchesCase = replacements[word] != nil
-            guard let replacement = replacements[word] ?? caselessReplacements[word.lowercased()] else { continue }
+            guard let replacement = replacement(for: word) else { continue }
             append(text[cursor..<range.lowerBound], isPlaceholders: false)
             switch replacement {
             case .text(var replacement):
@@ -208,10 +208,9 @@ struct PronunciationReplacer {
         return result
     }
 
-    /// Keep each original match intact and look for new matches where splitting exposed words.
-    /// All ranges refer to the resulting text so sentence punctuation and placeholder spacing
-    /// are handled in one pass.
-    private static func textAndMatches(
+    /// Split only compounds with a matching piece. Splitting unrelated compounds here can
+    /// change how Kokoro finds sentences, for example if a split exposes an abbreviation.
+    private func textAndMatches(
         in original: String, with pattern: NSRegularExpression
     ) -> (String, [NSRange]) {
         let originalMatches = pattern.matches(in: original, range: NSRange(original.startIndex..., in: original))
@@ -223,7 +222,12 @@ struct PronunciationReplacer {
 
         func appendUnmatchedText(upTo end: String.Index) {
             let originalPiece = String(original[cursor..<end])
-            let split = CompoundWords.split(originalPiece)
+            let split = CompoundWords.split(originalPiece, keepingSplitWhere: { candidate in
+                pattern.matches(in: candidate, range: NSRange(candidate.startIndex..., in: candidate)).contains { match in
+                    guard let range = Range(match.range, in: candidate) else { return false }
+                    return replacement(for: String(candidate[range])) != nil
+                }
+            })
             let length = split.utf16.count
             if split != originalPiece {
                 splitRanges.append(NSRange(location: offset, length: length))
@@ -233,7 +237,9 @@ struct PronunciationReplacer {
         }
 
         for match in originalMatches {
-            guard let range = Range(match.range, in: original) else { continue }
+            guard let range = Range(match.range, in: original), replacement(for: String(original[range])) != nil else {
+                continue
+            }
             appendUnmatchedText(upTo: range.lowerBound)
             matches.append(NSRange(location: offset, length: match.range.length))
             text += original[range]
@@ -245,6 +251,10 @@ struct PronunciationReplacer {
             matches += pattern.matches(in: text, options: .withTransparentBounds, range: range).map(\.range)
         }
         return (text, matches.sorted { $0.location < $1.location })
+    }
+
+    private func replacement(for word: String) -> Replacement? {
+        replacements[word] ?? caselessReplacements[word.lowercased()]
     }
 
     private static func isLetterOrDigit(_ character: Character) -> Bool {

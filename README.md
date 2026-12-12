@@ -583,14 +583,15 @@ together ("a while--3 hours") stand for an em dash and are spaces. These
 changes only affect speech, so the message as shown and sent keeps them.
 
 Settings → Pronunciations lists words said differently. A pronunciation that
-matches the original text takes priority. The words in a capitalized compound
-can also match after splitting, so a pronunciation for "Allume" applies to
-"AllumeSyncIntegrationTests". Kokoro spells out acronyms after applying
-pronunciations, so "JSON" said as "Jason" reads as a name. Each word's Match
+matches the original text takes priority. Words match whole, and the words in
+a capitalized compound can also match after splitting, so a pronunciation
+for "Allume" applies to "AllumeSyncIntegrationTests". Kokoro spells out
+acronyms after applying pronunciations, so "JSON" said as "Jason" reads as a
+name. Each word's Match
 Case toggle (`Pronunciation.matchesCase`) says whether it matches only with its
-case, as every word did before the toggle
-and as a new one does, or whatever its case. Where a word that doesn't match
-case starts with a capital, its Say As text does too, so Kokoro still finds
+case, as every word did before the toggle and as a new one does, or whatever
+its case. Where a word that doesn't match case starts with a capital, its Say
+As text does too, so Kokoro still finds
 the sentence it starts. Of two words that match the same text, the first in
 the list counts. A word is either Say As, other text every
 voice says in its place, or IPA, Kokoro phonemes in Kokoro's notation (IPA with

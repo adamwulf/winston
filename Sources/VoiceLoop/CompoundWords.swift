@@ -18,19 +18,24 @@ import Foundation
 /// pieces of two letters at most, as in "PhDs" and "NaNs", but not "SaveAs". A word with a letter
 /// or digit outside ASCII stays as it is too.
 ///
-/// Pronunciations also match the pieces of a split compound. A pronunciation that matches the
-/// original text takes precedence.
+/// Pronunciations also match the pieces of compounds that start with a capital. A pronunciation
+/// that matches the original text takes precedence.
 enum CompoundWords {
-    /// `text` with its compound words split into their words, a space between.
+    /// `text` with its compound words split into their words, a space between. `keep` receives
+    /// each split candidate and can keep the original spelling by returning false.
     static func split(
         _ text: String,
-        includingLowercaseWordsWhere include: (Substring) -> Bool = { _ in false }
+        includingLowercaseWordsWhere include: (Substring) -> Bool = { _ in false },
+        keepingSplitWhere keep: (String) -> Bool = { _ in true }
     ) -> String {
         text.replacing(#/[\p{L}\p{N}]+/#) { match in
             let word = match.output
             guard word.allSatisfy(\.isASCII), word.contains(where: \.isUppercase), let first = word.first,
                   first.isUppercase || (first.isLowercase && include(word)) else { return String(word) }
-            return words(in: word).joined(separator: " ")
+            let parts = words(in: word)
+            guard parts.count > 1 else { return String(word) }
+            let split = parts.joined(separator: " ")
+            return keep(split) ? split : String(word)
         }
     }
 
