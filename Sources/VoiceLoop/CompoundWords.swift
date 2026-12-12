@@ -18,20 +18,42 @@ import Foundation
 /// pieces of two letters at most, as in "PhDs" and "NaNs", but not "SaveAs". A word with a letter
 /// or digit outside ASCII stays as it is too.
 ///
-/// Every voice is given its text split, just before it says it, so a pronunciation still matches
-/// a compound as it is written.
+/// Pronunciations also match the pieces of compounds that start with a capital. A pronunciation
+/// for the whole compound takes precedence.
 enum CompoundWords {
+    /// A compound in the original text and the same word with spaces between its parts.
+    struct Split {
+        let range: Range<String.Index>
+        let text: String
+    }
+
+    private static var wordPattern: Regex<Substring> { #/[\p{L}\p{N}]+/# }
+
+    /// Every capitalized compound that would split, in order of appearance.
+    static func splits(in text: String) -> [Split] {
+        text.matches(of: wordPattern).compactMap { match in
+            guard let parts = parts(in: match.output, includingLowercaseWordsWhere: { _ in false }) else { return nil }
+            return Split(range: match.range, text: parts.joined(separator: " "))
+        }
+    }
+
     /// `text` with its compound words split into their words, a space between.
     static func split(
         _ text: String,
         includingLowercaseWordsWhere include: (Substring) -> Bool = { _ in false }
     ) -> String {
-        text.replacing(#/[\p{L}\p{N}]+/#) { match in
-            let word = match.output
-            guard word.allSatisfy(\.isASCII), word.contains(where: \.isUppercase), let first = word.first,
-                  first.isUppercase || (first.isLowercase && include(word)) else { return String(word) }
-            return words(in: word).joined(separator: " ")
+        text.replacing(wordPattern) { match in
+            parts(in: match.output, includingLowercaseWordsWhere: include)?.joined(separator: " ") ?? String(match.output)
         }
+    }
+
+    private static func parts(
+        in word: Substring, includingLowercaseWordsWhere include: (Substring) -> Bool
+    ) -> [String]? {
+        guard word.allSatisfy(\.isASCII), word.contains(where: \.isUppercase), let first = word.first,
+              first.isUppercase || (first.isLowercase && include(word)) else { return nil }
+        let parts = words(in: word)
+        return parts.count > 1 ? parts : nil
     }
 
     /// The words `word` is made of: just itself, unless it is a compound.

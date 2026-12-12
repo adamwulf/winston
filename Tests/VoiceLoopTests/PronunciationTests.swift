@@ -21,6 +21,24 @@ import Testing
         #expect(say("I write C++ daily.", with: [("C++", "C plus plus")]) == "I write C plus plus daily.")
     }
 
+    @Test func aPronunciationCanMatchAPhraseInASplitIdentifier() {
+        let pronunciations = [("Integration", "combined"), ("Integration Tests", "checks"), ("Done", "Finished")]
+
+        #expect(say("✅ AllumeSyncIntegrationTests! Done.", with: pronunciations) == "✅ Allume Sync checks! Finished.")
+    }
+
+    @Test func aPhraseCanStartBeforeASplitIdentifier() {
+        let pronunciations = [("Run", "Execute"), ("Run Allume", "Launch Ah loom")]
+
+        #expect(say("Run AllumeSyncIntegrationTests.", with: pronunciations) == "Launch Ah loom Sync Integration Tests.")
+    }
+
+    @Test func aWholeIdentifierRuleWinsOverAPhraseThatContainsIt() {
+        let pronunciations = [("Run URLSession", "Start a connection"), ("URLSession", "URL manager"), ("URL", "link")]
+
+        #expect(say("Run URLSession.", with: pronunciations) == "Run URL manager.")
+    }
+
     @Test func aReplacementIsNotLookedThroughForWords() {
         #expect(say("cat and dog", with: [("cat", "dog"), ("dog", "cat")]) == "dog and cat")
     }
@@ -72,6 +90,13 @@ import Testing
 
         // The longer word matches only with its case, so in lowercase the shorter one matches.
         #expect(say("New York City, new york city", with: [city, state]) == "the city, NY city")
+    }
+
+    @Test func aCaselessIdentifierUsesTheSameFoldingForMatchingAndReplacementLookup() {
+        let full = Pronunciation(word: "StraßeMap", replacement: "street chart", matchesCase: false)
+        let part = Pronunciation(word: "Map", replacement: "chart")
+
+        #expect(say("StrasseMap", with: [full, part]) == "Street chart")
     }
 
     @Test func ofTwoThatMatchTheSameTextTheFirstCounts() {

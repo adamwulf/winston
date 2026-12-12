@@ -79,7 +79,7 @@ struct PronunciationReplacer {
 
     /// What goes in place of each word that matches only with the same case.
     private let replacements: [String: Replacement]
-    /// What goes in place of each word that matches whatever its case, by the word in lowercase.
+    /// What goes in place of each word that matches whatever its case, by its case-folded form.
     private let caselessReplacements: [String: Replacement]
     /// Matches any of the words; nil when there are none.
     private let pattern: NSRegularExpression?
@@ -97,8 +97,8 @@ struct PronunciationReplacer {
         for pronunciation in pronunciations {
             let word = pronunciation.word.trimmingCharacters(in: .whitespacesAndNewlines)
             let replacement = pronunciation.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
-            let lowercased = word.lowercased()
-            guard !word.isEmpty, !replacement.isEmpty, caselessReplacements[lowercased] == nil,
+            let folded = Self.caseFold(word)
+            guard !word.isEmpty, !replacement.isEmpty, caselessReplacements[folded] == nil,
                   !pronunciation.matchesCase || replacements[word] == nil else { continue }
             let value: Replacement
             switch pronunciation.mode {
@@ -116,7 +116,7 @@ struct PronunciationReplacer {
                 replacements[word] = value
                 alternatives.append((escaped, word.count))
             } else {
-                caselessReplacements[lowercased] = value
+                caselessReplacements[folded] = value
                 alternatives.append(("(?i:" + escaped + ")", word.count))
             }
         }
@@ -141,7 +141,8 @@ struct PronunciationReplacer {
         }
     }
 
-    /// `text` with each word replaced. A replacement is not itself looked through for words.
+    /// `original` with each word replaced. Pronunciations that match a whole compound take
+    /// priority. All other pronunciations match after splitting. Replacements are final.
     ///
     /// Placeholders never touch a letter or digit: a space goes between them and another
     /// replacement that would ("👏👏" said as two placeholders), or they would read as one word.
@@ -149,8 +150,9 @@ struct PronunciationReplacer {
     /// it ends a sentence in `text`, perhaps with closing quotes or brackets after it, so Kokoro's
     /// sentences end where they did; elsewhere ("Mr. Smith") the placeholders stand for all of
     /// the word, as a respelling does.
-    func replaced(in text: String) -> String {
-        guard let pattern else { return text }
+    func replaced(in original: String) -> String {
+        guard let pattern else { return original }
+        let (text, matches) = textAndMatches(in: original, with: pattern)
         var result = ""
         // Whether `result` ends with a placeholder.
         var endsWithPlaceholder = false
@@ -168,11 +170,11 @@ struct PronunciationReplacer {
         }
 
         var cursor = text.startIndex
-        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            guard let range = Range(match.range, in: text) else { continue }
+        for match in matches {
+            guard let range = Range(match, in: text) else { continue }
             let word = String(text[range])
             let matchesCase = replacements[word] != nil
-            guard let replacement = replacements[word] ?? caselessReplacements[word.lowercased()] else { continue }
+            guard let replacement = replacement(for: word) else { continue }
             append(text[cursor..<range.lowerBound], isPlaceholders: false)
             switch replacement {
             case .text(var replacement):
@@ -203,6 +205,65 @@ struct PronunciationReplacer {
         }
         append(text[cursor...], isPlaceholders: false)
         return result
+    }
+
+    /// Reserve pronunciations that match whole compounds, split the remaining compounds, then
+    /// match the rest of the pronunciations. All matches use the same text and offsets.
+    private func textAndMatches(
+        in original: String, with pattern: NSRegularExpression
+    ) -> (String, [NSRange]) {
+        let splits = CompoundWords.splits(in: original)
+        if splits.isEmpty {
+            let matches = pattern.matches(in: original, range: NSRange(original.startIndex..., in: original))
+            return (original, matches.map(\.range))
+        }
+
+        var text = ""
+        var offset = 0
+        var cursor = original.startIndex
+        var wholeMatches: [NSRange] = []
+
+        func append(_ piece: some StringProtocol) {
+            text.append(contentsOf: piece)
+            offset += piece.utf16.count
+        }
+
+        for split in splits {
+            append(original[cursor..<split.range.lowerBound])
+            let word = String(original[split.range])
+            if replacement(for: word) != nil {
+                wholeMatches.append(NSRange(location: offset, length: word.utf16.count))
+                append(word)
+            } else {
+                append(split.text)
+            }
+            cursor = split.range.upperBound
+        }
+        append(original[cursor...])
+
+        var matches: [NSRange] = []
+        var start = 0
+        func matchWords(upTo end: Int) {
+            guard end > start else { return }
+            let range = NSRange(location: start, length: end - start)
+            matches += pattern.matches(in: text, options: .withTransparentBounds, range: range).map(\.range)
+        }
+
+        for match in wholeMatches {
+            matchWords(upTo: match.location)
+            matches.append(match)
+            start = NSMaxRange(match)
+        }
+        matchWords(upTo: offset)
+        return (text, matches)
+    }
+
+    private func replacement(for word: String) -> Replacement? {
+        replacements[word] ?? caselessReplacements[Self.caseFold(word)]
+    }
+
+    private static func caseFold(_ word: String) -> String {
+        word.folding(options: .caseInsensitive, locale: nil)
     }
 
     private static func isLetterOrDigit(_ character: Character) -> Bool {
