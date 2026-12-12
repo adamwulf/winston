@@ -79,7 +79,7 @@ struct PronunciationReplacer {
 
     /// What goes in place of each word that matches only with the same case.
     private let replacements: [String: Replacement]
-    /// What goes in place of each word that matches whatever its case, by the word in lowercase.
+    /// What goes in place of each word that matches whatever its case, by its case-folded form.
     private let caselessReplacements: [String: Replacement]
     /// Matches any of the words; nil when there are none.
     private let pattern: NSRegularExpression?
@@ -97,8 +97,8 @@ struct PronunciationReplacer {
         for pronunciation in pronunciations {
             let word = pronunciation.word.trimmingCharacters(in: .whitespacesAndNewlines)
             let replacement = pronunciation.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
-            let lowercased = word.lowercased()
-            guard !word.isEmpty, !replacement.isEmpty, caselessReplacements[lowercased] == nil,
+            let folded = Self.caseFold(word)
+            guard !word.isEmpty, !replacement.isEmpty, caselessReplacements[folded] == nil,
                   !pronunciation.matchesCase || replacements[word] == nil else { continue }
             let value: Replacement
             switch pronunciation.mode {
@@ -116,7 +116,7 @@ struct PronunciationReplacer {
                 replacements[word] = value
                 alternatives.append((escaped, word.count))
             } else {
-                caselessReplacements[lowercased] = value
+                caselessReplacements[folded] = value
                 alternatives.append(("(?i:" + escaped + ")", word.count))
             }
         }
@@ -141,9 +141,8 @@ struct PronunciationReplacer {
         }
     }
 
-    /// `original` with each word replaced. Matches in the original text take priority, then
-    /// matches in the pieces of the remaining compounds that start with a capital. A replacement
-    /// is not itself looked through for words.
+    /// `original` with each word replaced. Pronunciations that match a whole compound take
+    /// priority. All other pronunciations match after splitting. Replacements are final.
     ///
     /// Placeholders never touch a letter or digit: a space goes between them and another
     /// replacement that would ("👏👏" said as two placeholders), or they would read as one word.
@@ -208,38 +207,54 @@ struct PronunciationReplacer {
         return result
     }
 
-    /// Split only compounds with a matching piece. Splitting unrelated compounds here can
-    /// change how Kokoro finds sentences, for example if a split exposes an abbreviation.
+    /// Reserve pronunciations that match whole compounds, split the remaining compounds, then
+    /// match the rest of the pronunciations. All matches use the same text and offsets.
     private func textAndMatches(
         in original: String, with pattern: NSRegularExpression
     ) -> (String, [NSRange]) {
+        let splits = CompoundWords.splits(in: original)
         let originalMatches = pattern.matches(in: original, range: NSRange(original.startIndex..., in: original))
+        guard !splits.isEmpty else { return (original, originalMatches.map(\.range)) }
+
+        var compounds = splits[...]
+        var remainingSplits = splits[...]
         var text = ""
         var offset = 0
         var cursor = original.startIndex
         var matches: [NSRange] = []
-        var splitRanges: [NSRange] = []
+        var unmatchedRanges: [NSRange] = []
 
         func appendUnmatchedText(upTo end: String.Index) {
-            let originalPiece = String(original[cursor..<end])
-            let split = CompoundWords.split(originalPiece, keepingSplitWhere: { candidate in
-                pattern.matches(in: candidate, range: NSRange(candidate.startIndex..., in: candidate)).contains { match in
-                    guard let range = Range(match.range, in: candidate) else { return false }
-                    return replacement(for: String(candidate[range])) != nil
+            let start = offset
+            while let compound = remainingSplits.first, compound.range.upperBound <= end {
+                if compound.range.lowerBound >= cursor {
+                    let preceding = original[cursor..<compound.range.lowerBound]
+                    text += preceding
+                    text += compound.text
+                    offset += preceding.utf16.count + compound.text.utf16.count
+                    cursor = compound.range.upperBound
                 }
-            })
-            let length = split.utf16.count
-            if split != originalPiece {
-                splitRanges.append(NSRange(location: offset, length: length))
+                remainingSplits.removeFirst()
             }
-            text += split
-            offset += length
+            let rest = original[cursor..<end]
+            text += rest
+            offset += rest.utf16.count
+            cursor = end
+            if offset > start {
+                unmatchedRanges.append(NSRange(location: start, length: offset - start))
+            }
         }
 
         for match in originalMatches {
             guard let range = Range(match.range, in: original), replacement(for: String(original[range])) != nil else {
                 continue
             }
+            while let compound = compounds.first, compound.range.upperBound <= range.lowerBound {
+                compounds.removeFirst()
+            }
+            guard let compound = compounds.first, range.lowerBound <= compound.range.lowerBound,
+                  range.upperBound >= compound.range.upperBound else { continue }
+
             appendUnmatchedText(upTo: range.lowerBound)
             matches.append(NSRange(location: offset, length: match.range.length))
             text += original[range]
@@ -247,14 +262,18 @@ struct PronunciationReplacer {
             cursor = range.upperBound
         }
         appendUnmatchedText(upTo: original.endIndex)
-        for range in splitRanges {
+        for range in unmatchedRanges {
             matches += pattern.matches(in: text, options: .withTransparentBounds, range: range).map(\.range)
         }
         return (text, matches.sorted { $0.location < $1.location })
     }
 
     private func replacement(for word: String) -> Replacement? {
-        replacements[word] ?? caselessReplacements[word.lowercased()]
+        replacements[word] ?? caselessReplacements[Self.caseFold(word)]
+    }
+
+    private static func caseFold(_ word: String) -> String {
+        word.folding(options: .caseInsensitive, locale: nil)
     }
 
     private static func isLetterOrDigit(_ character: Character) -> Bool {
