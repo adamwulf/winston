@@ -25,25 +25,16 @@ struct BottomBar: View {
     #endif
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Always takes its space, so the bar (and the message list above it) doesn't jump
-            // each time the bot starts or stops typing.
-            Text("typing…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .opacity(model.isBotTyping ? 1 : 0)
-                .accessibilityHidden(!model.isBotTyping)
-            HStack(spacing: 12) {
-                // On the left, so Send is the only button to the right of the text field.
-                modeToggle
-                if model.isVoiceMode {
-                    voiceControls
-                } else {
-                    textControls
-                }
+        HStack(spacing: 12) {
+            // On the left, so Send is the only button to the right of the text field.
+            modeToggle
+            if model.isVoiceMode {
+                voiceControls
+            } else {
+                textControls
             }
-            .imageScale(.large)
         }
+        .imageScale(.large)
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)

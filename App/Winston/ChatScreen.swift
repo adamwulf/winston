@@ -163,9 +163,13 @@ struct ChatScreen: View {
     @ViewBuilder
     private var chatPicker: some View {
         @Bindable var model = model
+        let typingChats = model.typingChats
         Picker("Bot", selection: $model.selectedChatID) {
             ForEach(model.chats) { chat in
-                Text(chat.title).tag(Optional(chat.id))
+                let isTyping = typingChats.contains(chat.id)
+                Text(chat.title + (isTyping ? " 🟢" : " 🟡"))
+                    .accessibilityLabel(isTyping ? Text("\(chat.title), typing") : Text("\(chat.title), no typing activity"))
+                    .tag(Optional(chat.id))
             }
         }
         .pickerStyle(.segmented)
