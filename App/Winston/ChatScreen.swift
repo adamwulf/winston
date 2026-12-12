@@ -160,20 +160,28 @@ struct ChatScreen: View {
     }
     #endif
 
-    @ViewBuilder
     private var chatPicker: some View {
+        ViewThatFits(in: .horizontal) {
+            botPicker
+                .pickerStyle(.segmented)
+                .fixedSize()
+            botPicker
+                .pickerStyle(.menu)
+        }
+    }
+
+    private var botPicker: some View {
         @Bindable var model = model
         let typingChats = model.typingChats
-        Picker("Bot", selection: $model.selectedChatID) {
+        return Picker("Bot", selection: $model.selectedChatID) {
             ForEach(model.chats) { chat in
                 let isTyping = typingChats.contains(chat.id)
+                let statusLabel = isTyping ? Text("\(chat.title), typing") : Text("\(chat.title), no typing activity")
                 Text(chat.title + (isTyping ? " 🟢" : " 🟡"))
-                    .accessibilityLabel(isTyping ? Text("\(chat.title), typing") : Text("\(chat.title), no typing activity"))
+                    .accessibilityLabel(statusLabel)
                     .tag(Optional(chat.id))
             }
         }
-        .pickerStyle(.segmented)
-        .fixedSize()
     }
 
     private var showingError: Binding<Bool> {
