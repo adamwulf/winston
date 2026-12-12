@@ -213,59 +213,49 @@ struct PronunciationReplacer {
         in original: String, with pattern: NSRegularExpression
     ) -> (String, [NSRange]) {
         let splits = CompoundWords.splits(in: original)
-        let originalMatches = pattern.matches(in: original, range: NSRange(original.startIndex..., in: original))
-        guard !splits.isEmpty else { return (original, originalMatches.map(\.range)) }
+        if splits.isEmpty {
+            let matches = pattern.matches(in: original, range: NSRange(original.startIndex..., in: original))
+            return (original, matches.map(\.range))
+        }
 
-        var compounds = splits[...]
-        var remainingSplits = splits[...]
         var text = ""
         var offset = 0
         var cursor = original.startIndex
+        var wholeMatches: [NSRange] = []
+
+        func append(_ piece: some StringProtocol) {
+            text.append(contentsOf: piece)
+            offset += piece.utf16.count
+        }
+
+        for split in splits {
+            append(original[cursor..<split.range.lowerBound])
+            let word = String(original[split.range])
+            if replacement(for: word) != nil {
+                wholeMatches.append(NSRange(location: offset, length: word.utf16.count))
+                append(word)
+            } else {
+                append(split.text)
+            }
+            cursor = split.range.upperBound
+        }
+        append(original[cursor...])
+
         var matches: [NSRange] = []
-        var unmatchedRanges: [NSRange] = []
-
-        func appendUnmatchedText(upTo end: String.Index) {
-            let start = offset
-            while let compound = remainingSplits.first, compound.range.upperBound <= end {
-                if compound.range.lowerBound >= cursor {
-                    let preceding = original[cursor..<compound.range.lowerBound]
-                    text += preceding
-                    text += compound.text
-                    offset += preceding.utf16.count + compound.text.utf16.count
-                    cursor = compound.range.upperBound
-                }
-                remainingSplits.removeFirst()
-            }
-            let rest = original[cursor..<end]
-            text += rest
-            offset += rest.utf16.count
-            cursor = end
-            if offset > start {
-                unmatchedRanges.append(NSRange(location: start, length: offset - start))
-            }
-        }
-
-        for match in originalMatches {
-            guard let range = Range(match.range, in: original), replacement(for: String(original[range])) != nil else {
-                continue
-            }
-            while let compound = compounds.first, compound.range.upperBound <= range.lowerBound {
-                compounds.removeFirst()
-            }
-            guard let compound = compounds.first, range.lowerBound <= compound.range.lowerBound,
-                  range.upperBound >= compound.range.upperBound else { continue }
-
-            appendUnmatchedText(upTo: range.lowerBound)
-            matches.append(NSRange(location: offset, length: match.range.length))
-            text += original[range]
-            offset += match.range.length
-            cursor = range.upperBound
-        }
-        appendUnmatchedText(upTo: original.endIndex)
-        for range in unmatchedRanges {
+        var start = 0
+        func matchWords(upTo end: Int) {
+            guard end > start else { return }
+            let range = NSRange(location: start, length: end - start)
             matches += pattern.matches(in: text, options: .withTransparentBounds, range: range).map(\.range)
         }
-        return (text, matches.sorted { $0.location < $1.location })
+
+        for match in wholeMatches {
+            matchWords(upTo: match.location)
+            matches.append(match)
+            start = NSMaxRange(match)
+        }
+        matchWords(upTo: offset)
+        return (text, matches)
     }
 
     private func replacement(for word: String) -> Replacement? {

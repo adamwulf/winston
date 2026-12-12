@@ -33,6 +33,12 @@ import Testing
         #expect(say("Run AllumeSyncIntegrationTests.", with: pronunciations) == "Launch Ah loom Sync Integration Tests.")
     }
 
+    @Test func aWholeIdentifierRuleWinsOverAPhraseThatContainsIt() {
+        let pronunciations = [("Run URLSession", "Start a connection"), ("URLSession", "URL manager"), ("URL", "link")]
+
+        #expect(say("Run URLSession.", with: pronunciations) == "Run URL manager.")
+    }
+
     @Test func aReplacementIsNotLookedThroughForWords() {
         #expect(say("cat and dog", with: [("cat", "dog"), ("dog", "cat")]) == "dog and cat")
     }
