@@ -85,7 +85,10 @@ struct BottomBar: View {
                 }
                 Circle()
                     .fill(isTyping ? Color.green : Color.yellow)
-                    .frame(width: 6, height: 6)
+                    .overlay {
+                        Circle().strokeBorder(.primary.opacity(0.65), lineWidth: 1)
+                    }
+                    .frame(width: 8, height: 8)
             }
         }
         .font(.caption)
