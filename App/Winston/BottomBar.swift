@@ -26,13 +26,7 @@ struct BottomBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            // Always takes its space, so the bar (and the message list above it) doesn't jump
-            // each time the bot starts or stops typing.
-            Text("typing…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .opacity(model.isBotTyping ? 1 : 0)
-                .accessibilityHidden(!model.isBotTyping)
+            typingStatus
             HStack(spacing: 12) {
                 // On the left, so Send is the only button to the right of the text field.
                 modeToggle
@@ -77,6 +71,26 @@ struct BottomBar: View {
             presentations.isShowingPicker = false
             presentations.isShowingPushToTalk = false
         }
+    }
+
+    private var typingStatus: some View {
+        let isTyping = model.isBotTyping
+        return ZStack(alignment: .leading) {
+            // Reserve the caption's height so the controls stay put when typing starts or stops.
+            Text("typing…").hidden()
+            HStack(spacing: 4) {
+                if isTyping {
+                    Text("typing…")
+                        .foregroundStyle(.secondary)
+                }
+                Circle()
+                    .fill(isTyping ? Color.green : Color.yellow)
+                    .frame(width: 6, height: 6)
+            }
+        }
+        .font(.caption)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isTyping ? "Bot is typing" : "No typing activity")
     }
 
     /// Closes the file and photo pickers, for a notification tap or a file opened in Winston.
