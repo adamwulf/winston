@@ -212,9 +212,10 @@ Inside it:
 - A message list shows plain-text bubbles, photos inline, documents as a
   filename row (tap to download, then Quick Look on iOS or open on Mac), and
   the reactions on each message.
-- A "typing…" indicator comes from `updateChatAction`. It is best effort and
-  has gaps, so the app never treats silence as a failure and has no reply
-  timeout.
+- In the bottom bar, a green dot follows "typing…" while the selected bot has
+  an active `updateChatAction` typing event. A yellow dot appears on its own
+  when Winston detects no typing activity. Telegram provides no bot presence
+  status, and Winston has no reply timeout.
 - Visible incoming messages are marked read, so Adam's other Telegram apps
   don't show stale unread badges.
 - **Back to the newest** (added later): scrolled up more than 200 points from
