@@ -225,6 +225,7 @@ struct KokoroSpeakingTests {
 
     @Test func pronunciationsMatchWholeIdentifiersAndTheirSplitWords() async throws {
         let bed = VoiceTestBed()
+        bed.kokoro.dictionary = ["the", "use"]
         let loop = try await loopSpeakingWithKokoro(on: bed)
         defer { loop.stop() }
         loop.pronunciations = [
