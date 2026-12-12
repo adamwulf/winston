@@ -141,7 +141,9 @@ struct PronunciationReplacer {
         }
     }
 
-    /// `text` with each word replaced. A replacement is not itself looked through for words.
+    /// `original` with each word replaced. Matches in the original text take priority, then
+    /// matches in the text with its remaining compound words split. A replacement is not itself
+    /// looked through for words.
     ///
     /// Placeholders never touch a letter or digit: a space goes between them and another
     /// replacement that would ("👏👏" said as two placeholders), or they would read as one word.
@@ -149,8 +151,9 @@ struct PronunciationReplacer {
     /// it ends a sentence in `text`, perhaps with closing quotes or brackets after it, so Kokoro's
     /// sentences end where they did; elsewhere ("Mr. Smith") the placeholders stand for all of
     /// the word, as a respelling does.
-    func replaced(in text: String) -> String {
-        guard let pattern else { return text }
+    func replaced(in original: String) -> String {
+        guard let pattern else { return original }
+        let (text, matches) = Self.textAndMatches(in: original, with: pattern)
         var result = ""
         // Whether `result` ends with a placeholder.
         var endsWithPlaceholder = false
@@ -168,8 +171,8 @@ struct PronunciationReplacer {
         }
 
         var cursor = text.startIndex
-        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            guard let range = Range(match.range, in: text) else { continue }
+        for match in matches {
+            guard let range = Range(match, in: text) else { continue }
             let word = String(text[range])
             let matchesCase = replacements[word] != nil
             guard let replacement = replacements[word] ?? caselessReplacements[word.lowercased()] else { continue }
@@ -203,6 +206,45 @@ struct PronunciationReplacer {
         }
         append(text[cursor...], isPlaceholders: false)
         return result
+    }
+
+    /// Keep each original match intact and look for new matches where splitting exposed words.
+    /// All ranges refer to the resulting text so sentence punctuation and placeholder spacing
+    /// are handled in one pass.
+    private static func textAndMatches(
+        in original: String, with pattern: NSRegularExpression
+    ) -> (String, [NSRange]) {
+        let originalMatches = pattern.matches(in: original, range: NSRange(original.startIndex..., in: original))
+        var text = ""
+        var offset = 0
+        var cursor = original.startIndex
+        var matches: [NSRange] = []
+        var splitRanges: [NSRange] = []
+
+        func appendUnmatchedText(upTo end: String.Index) {
+            let originalPiece = String(original[cursor..<end])
+            let split = CompoundWords.split(originalPiece)
+            let length = split.utf16.count
+            if split != originalPiece {
+                splitRanges.append(NSRange(location: offset, length: length))
+            }
+            text += split
+            offset += length
+        }
+
+        for match in originalMatches {
+            guard let range = Range(match.range, in: original) else { continue }
+            appendUnmatchedText(upTo: range.lowerBound)
+            matches.append(NSRange(location: offset, length: match.range.length))
+            text += original[range]
+            offset += match.range.length
+            cursor = range.upperBound
+        }
+        appendUnmatchedText(upTo: original.endIndex)
+        for range in splitRanges {
+            matches += pattern.matches(in: text, options: .withTransparentBounds, range: range).map(\.range)
+        }
+        return (text, matches.sorted { $0.location < $1.location })
     }
 
     private static func isLetterOrDigit(_ character: Character) -> Bool {

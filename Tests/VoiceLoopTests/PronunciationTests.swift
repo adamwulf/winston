@@ -21,6 +21,12 @@ import Testing
         #expect(say("I write C++ daily.", with: [("C++", "C plus plus")]) == "I write C plus plus daily.")
     }
 
+    @Test func aPronunciationCanMatchAPhraseInASplitIdentifier() {
+        let pronunciations = [("Integration", "combined"), ("Integration Tests!", "checks!"), ("Done", "Finished")]
+
+        #expect(say("✅ AllumeSyncIntegrationTests! Done.", with: pronunciations) == "✅ Allume Sync checks! Finished.")
+    }
+
     @Test func aReplacementIsNotLookedThroughForWords() {
         #expect(say("cat and dog", with: [("cat", "dog"), ("dog", "cat")]) == "dog and cat")
     }

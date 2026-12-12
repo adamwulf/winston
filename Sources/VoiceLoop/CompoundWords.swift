@@ -18,8 +18,8 @@ import Foundation
 /// pieces of two letters at most, as in "PhDs" and "NaNs", but not "SaveAs". A word with a letter
 /// or digit outside ASCII stays as it is too.
 ///
-/// Every voice is given its text split, just before it says it, so a pronunciation still matches
-/// a compound as it is written.
+/// Pronunciations also match the pieces of a split compound. A pronunciation that matches the
+/// original text takes precedence.
 enum CompoundWords {
     /// `text` with its compound words split into their words, a space between.
     static func split(

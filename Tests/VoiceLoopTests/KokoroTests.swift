@@ -223,16 +223,22 @@ struct KokoroSpeakingTests {
         #expect(bed.kokoro.requests.map(\.text) == ["The Jason is valid, and so is the X M L.", "Not json."])
     }
 
-    @Test func compoundWordsAreSplitAfterPronunciationsAreSaid() async throws {
+    @Test func pronunciationsMatchWholeIdentifiersAndTheirSplitWords() async throws {
         let bed = VoiceTestBed()
-        bed.kokoro.dictionary = ["the", "uses"]
         let loop = try await loopSpeakingWithKokoro(on: bed)
         defer { loop.stop() }
-        loop.pronunciations = [Pronunciation(word: "MuseApplication", replacement: "Muse app")]
+        loop.pronunciations = [
+            Pronunciation(word: "Allume", replacement: "Ah loom"),
+            Pronunciation(word: "Muse", replacement: "Mews"),
+            Pronunciation(word: "MuseApplication", replacement: "Muse app"),
+        ]
 
-        _ = await framesPlayed(saying: "The CorpusGraph uses URLSession. MuseApplication too.", by: loop, on: bed)
+        _ = await framesPlayed(saying: "The AllumeSyncIntegrationTests use URLSession. MuseApplication too.", by: loop, on: bed)
 
-        #expect(bed.kokoro.requests.map(\.text) == ["The Corpus Graph uses U R L Session.", "Muse app too."])
+        #expect(bed.kokoro.requests.map(\.text) == [
+            "The Ah loom Sync Integration Tests use U R L Session.",
+            "Muse app too.",
+        ])
     }
 
     @Test func kokoroIsGivenDashesAsSpacesButNumbersStillReadTheirOwn() async throws {
@@ -258,7 +264,7 @@ struct KokoroSpeakingTests {
             Pronunciation(word: "JSON", replacement: "Jason"),
         ]
 
-        _ = await framesPlayed(saying: "Kokoro reads JSON. Not kokoro. Kokoro's 2nd API.", by: loop, on: bed)
+        _ = await framesPlayed(saying: "KokoroVoice reads JSON. Not kokoro. Kokoro's 2nd API.", by: loop, on: bed)
 
         let requests = bed.kokoro.requests
         let placeholder = try #require(requests.first?.pronunciations.first?.key)
@@ -268,7 +274,7 @@ struct KokoroSpeakingTests {
         // With the word's capital, so the third sentence is still a sentence of its own.
         let p = placeholder.prefix(1).uppercased() + placeholder.dropFirst()
         #expect(requests == [
-            FakeKokoro.Request(text: "\(p) reads Jason.", voice: "af_heart", speed: 1, pronunciations: phonemes),
+            FakeKokoro.Request(text: "\(p) Voice reads Jason.", voice: "af_heart", speed: 1, pronunciations: phonemes),
             FakeKokoro.Request(text: "Not kokoro.", voice: "af_heart", speed: 1),
             FakeKokoro.Request(text: "\(p)'s second eh P eye.", voice: "af_heart", speed: 1, pronunciations: phonemes),
         ])
@@ -300,7 +306,11 @@ struct KokoroSpeakingTests {
         let bed = VoiceTestBed()
         let loop = try await startedLoop(on: bed)
         defer { loop.stop() }
-        loop.pronunciations = [Pronunciation(word: "CorpusGraph", replacement: "kˈɔɹpəs ɡɹˈæf", mode: .phonetic)]
+        loop.pronunciations = [
+            Pronunciation(word: "CorpusGraph", replacement: "kˈɔɹpəs ɡɹˈæf", mode: .phonetic),
+            Pronunciation(word: "URL", replacement: "you are ell"),
+            Pronunciation(word: "Muse", replacement: "Mews"),
+        ]
 
         loop.speak("The CorpusGraph uses URLSession.")
         // The system voice is given the reply as it starts; it needn't be heard.
@@ -308,7 +318,7 @@ struct KokoroSpeakingTests {
         loop.preview(asWritten: "MuseApplication")
         loop.stopPreview()
 
-        #expect(bed.systemVoiceTexts == ["The Corpus Graph uses URL Session.", "Muse Application"])
+        #expect(bed.systemVoiceTexts == ["The Corpus Graph uses you are ell Session.", "Muse Application"])
     }
 
     @Test func aSystemVoiceIsGivenDashesAsSpaces() async throws {
