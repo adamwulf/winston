@@ -11,7 +11,8 @@ import Foundation
 /// a dash with another beside it: "--" stands for an em dash, so "a while--3 hours" has no minus.
 ///
 /// Every voice is given its text with its dashes spaced just before it says it, as with
-/// `CompoundWords`, so what is shown or sent keeps them.
+/// `CompoundWords`, so what is shown or sent keeps them. Kokoro's em dashes are periods by then
+/// (`KokoroText.endingSentencesAtEmDashes(in:)`): it pauses oddly at one said as a space.
 enum SpokenDashes {
     /// `text` with each of its hyphens and dashes a space, but for a lone hyphen or en dash next
     /// to a number.

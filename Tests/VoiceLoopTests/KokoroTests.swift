@@ -242,7 +242,7 @@ struct KokoroSpeakingTests {
         ])
     }
 
-    @Test func kokoroIsGivenDashesAsSpacesButNumbersStillReadTheirOwn() async throws {
+    @Test func kokoroIsGivenEmDashesAsPeriodsOtherDashesAsSpacesButNumbersStillReadTheirOwn() async throws {
         let bed = VoiceTestBed()
         let loop = try await loopSpeakingWithKokoro(on: bed)
         defer { loop.stop() }
@@ -250,7 +250,7 @@ struct KokoroSpeakingTests {
         _ = await framesPlayed(saying: "A well-known fix—finally. It took 3-5 days and cost $80k–$120k.", by: loop, on: bed)
 
         #expect(bed.kokoro.requests.map(\.text) == [
-            "A well known fix finally.",
+            "A well known fix. finally.",
             "It took three to five days and cost eighty thousand dollars to one hundred twenty thousand dollars.",
         ])
     }
@@ -1661,6 +1661,22 @@ struct KokoroCancellingTests {
 
     @Test func aMessageIsSplitIntoItsSentences() {
         #expect(KokoroText.sentences(in: "Hello there. How are you? I'm fine!") == ["Hello there.", "How are you?", "I'm fine!"])
+    }
+
+    @Test func emDashesEndSentences() {
+        #expect(KokoroText.endingSentencesAtEmDashes(in: "now—or later") == "now. or later")
+        #expect(KokoroText.endingSentencesAtEmDashes(in: "now — or later") == "now. or later")
+        #expect(KokoroText.endingSentencesAtEmDashes(in: "one—two—three") == "one. two. three")
+        #expect(KokoroText.endingSentencesAtEmDashes(in: "wait——what") == "wait. what")
+        #expect(KokoroText.endingSentencesAtEmDashes(in: "And then—") == "And then.")
+        #expect(KokoroText.endingSentencesAtEmDashes(in: "a well-known fix, 3–5 days") == "a well-known fix, 3–5 days")
+    }
+
+    @Test func anEmDashsPeriodIsNeitherANameDotNorADecimal() {
+        let kokoro = KokoroText(dictionaryWords: [])
+        #expect(kokoro.spoken("Open the file—it is ready.") == "Open the file. it is ready.")
+        #expect(kokoro.spoken("It took a while—3 hours.") == "It took a while. three hours.")
+        #expect(kokoro.spoken("From 2020—2021 it grew.") == "From twenty twenty. twenty twenty-one it grew.")
     }
 
     @Test func dotsInsideNamesAreSpoken() {
