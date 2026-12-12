@@ -25,19 +25,16 @@ struct BottomBar: View {
     #endif
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            typingStatus
-            HStack(spacing: 12) {
-                // On the left, so Send is the only button to the right of the text field.
-                modeToggle
-                if model.isVoiceMode {
-                    voiceControls
-                } else {
-                    textControls
-                }
+        HStack(spacing: 12) {
+            // On the left, so Send is the only button to the right of the text field.
+            modeToggle
+            if model.isVoiceMode {
+                voiceControls
+            } else {
+                textControls
             }
-            .imageScale(.large)
         }
+        .imageScale(.large)
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
@@ -71,29 +68,6 @@ struct BottomBar: View {
             presentations.isShowingPicker = false
             presentations.isShowingPushToTalk = false
         }
-    }
-
-    private var typingStatus: some View {
-        let isTyping = model.isBotTyping
-        return ZStack(alignment: .leading) {
-            // Reserve the caption's height so the controls stay put when typing starts or stops.
-            Text("typing…").hidden()
-            HStack(spacing: 4) {
-                if isTyping {
-                    Text("typing…")
-                        .foregroundStyle(.secondary)
-                }
-                Circle()
-                    .fill(isTyping ? Color.green : Color.yellow)
-                    .overlay {
-                        Circle().strokeBorder(.primary.opacity(0.65), lineWidth: 1)
-                    }
-                    .frame(width: 8, height: 8)
-            }
-        }
-        .font(.caption)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isTyping ? "Bot is typing" : "No typing activity")
     }
 
     /// Closes the file and photo pickers, for a notification tap or a file opened in Winston.
