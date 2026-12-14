@@ -247,7 +247,8 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
         send(.updateChatTitle(UpdateChatTitle(chatId: chatID, title: title)))
     }
 
-    /// The bot starts typing, or with `false` stops.
+    /// The bot starts typing, or with `false` stops. TDLib sends the start once, however often the
+    /// bot refreshes it, and the stop when the refreshes end.
     package func setTyping(_ isTyping: Bool, in chatID: Int64) {
         send(.updateChatAction(UpdateChatAction(
             action: isTyping ? .chatActionTyping : .chatActionCancel,
@@ -783,13 +784,9 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
 }
 
 extension FakeTDLib {
-    /// A link that talks to this fake in place of TDLib. `typingTimeout` is how long "typing"
-    /// lasts without a refresh; the app's is 6 seconds.
-    package func makeLink(
-        config: TelegramConfig = .testing,
-        typingTimeout: Duration = .seconds(60)
-    ) -> TelegramLink {
-        TelegramLink(config: config, typingTimeout: typingTimeout) { self }
+    /// A link that talks to this fake in place of TDLib.
+    package func makeLink(config: TelegramConfig = .testing) -> TelegramLink {
+        TelegramLink(config: config) { self }
     }
 }
 

@@ -76,7 +76,6 @@ struct UnhandledUpdateTests {
     }
 
     @Test func otherChatActionsNeitherStartNorEndTyping() async throws {
-        // The timeout is a minute, so typing can't end by itself within the test.
         let session = Session()
         try await session.startAndLogIn()
         session.fake.setTyping(true, in: 5)

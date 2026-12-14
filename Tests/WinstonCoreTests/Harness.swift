@@ -45,7 +45,7 @@ final class Harness {
             testDefaults.defaults.set(value, forKey: key)
         }
         model = AppModel(
-            link: fake.makeLink(typingTimeout: .seconds(60)),
+            link: fake.makeLink(),
             voiceLoop: bed.makeLoop(soundCues: soundCues),
             defaults: testDefaults.defaults,
             pronunciationSuggester: suggester,

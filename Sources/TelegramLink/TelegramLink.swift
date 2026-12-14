@@ -39,26 +39,19 @@ public actor TelegramLink {
     private var client: (any TDLibRequests)?
     /// Set by `closeForTermination()`, so the closed client isn't replaced with a fresh one.
     private var isClosingForTermination = false
-    /// Ends "typing" for a chat when TDLib's action expires without a refresh.
-    private var typingTimeouts: [ChatID: Task<Void, Never>] = [:]
-
-    /// TDLib chat actions last about 5 seconds unless refreshed.
-    private let typingTimeout: Duration
     /// How many chats from the top of the main chat list `botChats()` looks at.
     private static let chatListLimit = 100
 
     public init(config: TelegramConfig) {
-        self.init(config: config, typingTimeout: .seconds(6)) { TDLibClientManager() }
+        self.init(config: config) { TDLibClientManager() }
     }
 
-    /// Tests pass a fake in place of TDLib, and a short typing timeout.
+    /// Tests pass a fake in place of TDLib.
     package init(
         config: TelegramConfig,
-        typingTimeout: Duration,
         makeClientSource: @escaping @Sendable () -> any TDLibClientSource
     ) {
         self.config = config
-        self.typingTimeout = typingTimeout
         self.makeClientSource = makeClientSource
         (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
         (events, eventContinuation) = AsyncStream.makeStream(of: ChatEvent.self)
@@ -512,31 +505,22 @@ public actor TelegramLink {
         authContinuation.yield(state)
     }
 
+    /// "Typing" starts with TDLib's typing action and ends with its cancel, with no timeout here.
+    ///
+    /// TDLib reports a chat action only when it changes. A bot keeps typing by sending the action
+    /// again every few seconds, and TDLib takes each repeat as a refresh of its own timer without
+    /// telling the app. When the repeats stop, TDLib's timer runs out about 5.5 seconds after the
+    /// last one and TDLib sends the cancel itself. A timer here would start from the only typing
+    /// action TDLib reports, so it would end typing while the bot was still typing.
     private func handleChatAction(_ action: ChatAction, in chat: ChatID) {
         switch action {
         case .chatActionTyping:
-            typingTimeouts[chat]?.cancel()
-            typingTimeouts[chat] = Task {
-                try? await Task.sleep(for: typingTimeout)
-                typingExpired(in: chat)
-            }
             eventContinuation.yield(.typing(chat: chat, isTyping: true))
         case .chatActionCancel:
-            stopTyping(in: chat)
+            eventContinuation.yield(.typing(chat: chat, isTyping: false))
         default:
             break
         }
-    }
-
-    private func typingExpired(in chat: ChatID) {
-        // A newer typing action cancels this timeout and starts its own.
-        guard !Task.isCancelled else { return }
-        stopTyping(in: chat)
-    }
-
-    private func stopTyping(in chat: ChatID) {
-        typingTimeouts.removeValue(forKey: chat)?.cancel()
-        eventContinuation.yield(.typing(chat: chat, isTyping: false))
     }
 }
 
