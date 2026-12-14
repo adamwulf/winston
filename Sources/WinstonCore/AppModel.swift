@@ -875,7 +875,8 @@ public final class AppModel {
     /// Tells the voice loop whether the bot in the current chat is typing a reply, for the taps it
     /// plays once when typing starts. Called whenever `typingChats`, `selectedChatID` or `chats`
     /// change. The loop plays nothing while voice mode is off, so this needs no check for it.
-    /// Typing ends with the bot's message, typing's own end or its timeout.
+    /// Typing ends with the bot's message or TDLib's cancel, which comes once the bot stops
+    /// refreshing it.
     private func updateAgentWorking() {
         voiceLoop.isAgentWorking = isBotTyping
     }
@@ -994,7 +995,12 @@ public final class AppModel {
                 "currentChat": message.chatID == currentChat?.id,
             ])
             if !message.isOutgoing {
-                typingChats.remove(message.chatID)
+                if typingChats.remove(message.chatID) != nil {
+                    Self.log.info("bot typing ended by its message", [
+                        "chatID": message.chatID,
+                        "messageID": message.id,
+                    ])
+                }
                 if isNew, isVoiceMode, message.chatID == currentChat?.id {
                     speak(message)
                 }
@@ -1021,10 +1027,12 @@ public final class AppModel {
             }
         case .typing(let chat, let isTyping):
             guard isBotChat(chat) else { return }
-            if isTyping {
-                typingChats.insert(chat)
-            } else {
-                typingChats.remove(chat)
+            let changed = isTyping ? typingChats.insert(chat).inserted : typingChats.remove(chat) != nil
+            if changed {
+                Self.log.info(isTyping ? "bot typing started" : "bot typing stopped", [
+                    "chatID": chat,
+                    "currentChat": chat == currentChat?.id,
+                ])
             }
         case .titleChanged(let chat, let title):
             // The picker is sorted by title, so keep it sorted after a rename.

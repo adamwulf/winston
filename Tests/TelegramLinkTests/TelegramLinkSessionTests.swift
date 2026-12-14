@@ -17,9 +17,9 @@ final class Session {
     private var states: AsyncStream<AuthState>.Iterator
     private var events: AsyncStream<ChatEvent>.Iterator
 
-    init(fake: FakeTDLib = FakeTDLib(), typingTimeout: Duration = .seconds(60)) {
+    init(fake: FakeTDLib = FakeTDLib()) {
         self.fake = fake
-        link = fake.makeLink(typingTimeout: typingTimeout)
+        link = fake.makeLink()
         states = link.authStates.makeAsyncIterator()
         events = link.events.makeAsyncIterator()
     }
@@ -639,21 +639,33 @@ struct UpdateTests {
     }
 }
 
-/// "Typing" from TDLib's chat actions, which expire unless refreshed.
+/// "Typing" from TDLib's chat actions. TDLib reports the bot's typing once, however often the bot
+/// refreshes it, and sends the cancel itself about 5.5 seconds after the refreshes stop.
 @Suite(.timeLimit(.minutes(1)))
 struct TypingTests {
-    @Test func typingEndsByItselfWhenTheActionIsNotRefreshed() async throws {
-        let session = Session(typingTimeout: .milliseconds(50))
+    @Test func typingLastsUntilTDLibCancelsIt() async throws {
+        // The link used to end typing 6 seconds after TDLib's one report, while the bot was still
+        // refreshing it. Seven seconds outlasts that and TDLib's own 5.5-second action lifetime.
+        // No timer runs in the link, so the wait can only make the test slower, never flaky.
+        let session = Session()
         try await session.startAndLogIn()
-
         session.fake.setTyping(true, in: 5)
-
         #expect(await session.nextEvent() == .typing(chat: ChatID(5), isTyping: true))
+
+        try await Task.sleep(for: .seconds(7))
+        session.fake.receive(textMessage(id: 11, chatID: 6, "Elsewhere."))
+
+        // The message is the next event: typing didn't end by itself.
+        guard case .newMessage(let message) = await session.nextEvent() else {
+            Issue.record("expected the message, with typing still on")
+            return
+        }
+        #expect(message.text == "Elsewhere.")
+        session.fake.setTyping(false, in: 5)
         #expect(await session.nextEvent() == .typing(chat: ChatID(5), isTyping: false))
     }
 
     @Test func cancelActionEndsTypingAtOnce() async throws {
-        // The timeout is a minute, so only the cancel can end typing within the test.
         let session = Session()
         try await session.startAndLogIn()
         session.fake.setTyping(true, in: 5)
@@ -664,25 +676,28 @@ struct TypingTests {
         #expect(await session.nextEvent() == .typing(chat: ChatID(5), isTyping: false))
     }
 
-    @Test func anotherTypingActionRestartsTheTimeout() async throws {
-        let session = Session(typingTimeout: .milliseconds(50))
+    @Test func eachChatsTypingEndsOnlyWithItsOwnCancel() async throws {
+        let session = Session()
         try await session.startAndLogIn()
-        let clock = ContinuousClock()
         session.fake.setTyping(true, in: 5)
-        let refreshed = clock.now
-
-        session.fake.setTyping(true, in: 5)
-
-        #expect(await session.nextEvent() == .typing(chat: ChatID(5), isTyping: true))
-        #expect(await session.nextEvent() == .typing(chat: ChatID(5), isTyping: true))
-        #expect(await session.nextEvent() == .typing(chat: ChatID(5), isTyping: false))
-        // Typing lasted the full timeout from the second action.
-        #expect(clock.now - refreshed >= .milliseconds(50))
-        // Another chat's typing, ended by its own timeout, comes next: no second "stopped"
-        // for chat 5 arrived before it.
         session.fake.setTyping(true, in: 6)
+        // A repeated report changes nothing: TDLib sends none for a refresh, but one would only
+        // say again that the bot is typing.
+        session.fake.setTyping(true, in: 5)
+
+        session.fake.setTyping(false, in: 6)
+        session.fake.receive(textMessage(id: 11, chatID: 7, "Elsewhere."))
+
+        #expect(await session.nextEvent() == .typing(chat: ChatID(5), isTyping: true))
         #expect(await session.nextEvent() == .typing(chat: ChatID(6), isTyping: true))
+        #expect(await session.nextEvent() == .typing(chat: ChatID(5), isTyping: true))
         #expect(await session.nextEvent() == .typing(chat: ChatID(6), isTyping: false))
+        // The message is the next event: chat 6's cancel didn't end chat 5's typing.
+        guard case .newMessage(let message) = await session.nextEvent() else {
+            Issue.record("expected the message, with chat 5 still typing")
+            return
+        }
+        #expect(message.text == "Elsewhere.")
     }
 }
 

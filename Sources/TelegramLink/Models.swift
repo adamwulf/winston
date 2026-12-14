@@ -155,7 +155,8 @@ public enum ChatEvent: Sendable, Equatable {
     case newMessage(ChatMessage)
     /// The reactions on a message changed.
     case reactionsChanged(chat: ChatID, message: MessageID, reactions: [Reaction])
-    /// The bot started or stopped "typing". TDLib actions expire after about 5 seconds.
+    /// The bot started or stopped "typing". TDLib reports the start once, however often the bot
+    /// refreshes it, and the stop about 5.5 seconds after the refreshes end.
     case typing(chat: ChatID, isTyping: Bool)
     /// A chat's title changed. For a bot chat that is the bot's display name.
     case titleChanged(chat: ChatID, title: String)
