@@ -1266,44 +1266,69 @@ struct SoundCueTests {
     @Test func aReplyThatCutsOffTheWorkingTapsLeavesTheStartCueItsWait() async throws {
         let bed = VoiceTestBed()
         bed.audio.recordsOutput = true
+        // The reply makes no sound: Kokoro holds its first sentence.
+        bed.kokoro.holdsSynthesis = true
+        defer { bed.kokoro.releaseSyntheses() }
         let loop = bed.makeLoop(soundCues: true)
+        loop.voiceIdentifier = "kokoro.af_heart"
+        #expect(await eventually { loop.kokoroModelState == .ready })
         // The bot was already typing, so the working taps are queued behind the start cue.
         loop.isAgentWorking = true
         try await loop.start()
         defer { loop.stop() }
-        let scheduledAt = bed.audio.output.count
 
-        // Its reply comes during the start cue's wait, and cuts off the taps.
+        // Its reply comes two passes (170 ms) into the start cue's wait, and cuts off the taps.
+        bed.audio.render(passes: 2)
+        let cutAt = bed.audio.output.count
         loop.speak("Done.")
+        #expect(loop.state == .speaking)
         #expect(await cuesPlayOut(on: bed))
 
-        // The system voice takes far longer to render its first words than the offline engine
-        // takes to render the wait, so the first sound is the start cue's.
-        #expect(startCueSounds(on: bed, waitingFrom: scheduledAt))
+        // The start cue waits all over again from the cut, not from when it was first scheduled.
+        #expect(startCueSounds(on: bed, waitingFrom: cutAt))
+        #expect(abs(bed.audio.playedFrames - soundingFrames(of: .listeningStarted)) <= soundingFrames(of: .listeningStarted) / 10)
     }
 
-    @Test func aMuteDuringTheStartCuesWaitCutsItOffAndPlaysTheStopCueAtOnce() async throws {
+    @Test func aMuteDuringTheStartCuesWaitCutsItOffAndPlaysTheStopCueFirst() async throws {
         let bed = VoiceTestBed()
+        bed.audio.recordsOutput = true
         let loop = bed.makeLoop(soundCues: true)
         try await loop.start()
         defer { loop.stop() }
+        // A reaction chime, queued behind the start cue.
+        loop.play(.reaction)
 
+        let mutedAt = bed.audio.output.count
         loop.toggleInputMute()
-
         #expect(loop.isInputMuted)
-        #expect(await playsOnce(.listeningStopped, on: bed))
+        #expect(await audioGoesBy(on: bed))
+
+        // The falling taps at once, then the chime, and never the rising taps.
+        let onset = try #require(bed.audio.output[mutedAt...].firstIndex { abs($0) >= 0.001 })
+        #expect(onset - mutedAt <= 48)
+        #expect(fallsInPitch(bed.audio.output, from: onset))
+        let expected = soundingFrames(of: .listeningStopped) + soundingFrames(of: .reaction)
+        #expect(abs(bed.audio.playedFrames - expected) <= expected / 10)
     }
 
     @Test func aMuteDuringTheStartCuesWaitKeepsTheWorkingTapsForAfterTheStopCue() async throws {
         let bed = VoiceTestBed()
+        bed.audio.recordsOutput = true
         let loop = bed.makeLoop(soundCues: true)
         loop.isAgentWorking = true
         try await loop.start()
         defer { loop.stop() }
 
+        let mutedAt = bed.audio.output.count
         loop.toggleInputMute()
-
         #expect(await audioGoesBy(on: bed))
+
+        // The falling taps, loud, then the working taps, quiet, and nothing else.
+        let found = sounds(in: bed.audio.output[mutedAt...])
+        let loud = found.prefix { !$0.isQuiet }
+        let quietAfter = found.dropFirst(loud.count).allSatisfy { $0.isQuiet }
+        #expect(!loud.isEmpty)
+        #expect(quietAfter)
         let expected = soundingFrames(of: .listeningStopped) + soundingFrames(of: .agentWorking)
         #expect(abs(bed.audio.playedFrames - expected) <= expected / 10)
         #expect(loop.hasPlayedWorkingCue)
@@ -1661,6 +1686,24 @@ private func startCueSounds(on bed: VoiceTestBed, waitingFrom scheduledAt: Int) 
     let delay = Int(VoiceLoop.startCueDelay / .seconds(1) * 48_000)
     guard let firstSound = bed.audio.output[scheduledAt...].firstIndex(where: { abs($0) >= 0.001 }) else { return false }
     return abs(firstSound - scheduledAt - delay) <= 48
+}
+
+/// How many times `samples` cross zero while sounding: twice per cycle of a tone, so it says how
+/// high the sound is.
+private func zeroCrossings(in samples: ArraySlice<Float>) -> Int {
+    zip(samples, samples.dropFirst()).count { sample, next in
+        (sample < 0) != (next < 0) && max(abs(sample), abs(next)) >= 0.001
+    }
+}
+
+/// Whether the taps that start sounding at `onset` in `output` fall in pitch, as the stop cue's
+/// do: its first tap (30 ms, at E6) is a good deal higher than its third, 140 ms on (A5). The
+/// start cue's rise the other way.
+private func fallsInPitch(_ output: [Float], from onset: Int) -> Bool {
+    let tap = 1_440
+    let third = onset + 6_720
+    guard third + tap <= output.count else { return false }
+    return zeroCrossings(in: output[onset..<onset + tap]) > zeroCrossings(in: output[third..<third + tap]) * 5 / 4
 }
 
 /// Waits while `seconds` of audio go by, long after a cue would have ended. Whether they did.

@@ -1880,10 +1880,12 @@ public final class VoiceLoop {
         nowPlaying?.setMuted(isMuted)
         // A start cue that hasn't finished, as one still waiting on a new engine, would say Adam
         // can talk after the mute, and hold up the stop cue.
-        let cutOffStartCue = isMuted && pipeline.map { cutOffCues(on: $0) { $0 == .listeningStarted } } == true
+        let othersCutOff = isMuted ? pipeline.flatMap { cutOffCues(on: $0) { $0 == .listeningStarted } } : nil
         play(isMuted ? .listeningStopped : .listeningStarted)
-        if cutOffStartCue {
-            // Working taps cut off with it follow the stop cue.
+        if let othersCutOff {
+            // The cues cut off with it, such as a reaction, and any working taps, follow the stop
+            // cue.
+            replay(othersCutOff)
             updateWorkingCue()
         }
     }
@@ -2384,17 +2386,17 @@ public final class VoiceLoop {
     /// after the engine stops by itself. The taps wait to play again in full once nothing is
     /// said, if the agent is still working.
     private func cutOffWorkingCue(on pipeline: Pipeline) {
-        guard cutOffCues(on: pipeline, where: { $0 == .agentWorking }) else { return }
+        guard let otherCues = cutOffCues(on: pipeline, where: { $0 == .agentWorking }) else { return }
         Self.log.info("working cue cut off", ["reason": "speaking"])
+        replay(otherCues)
     }
 
     /// Stops the cue player at once if an unfinished cue is one `isCutOff` picks. Stopping the
-    /// player stops every cue on it, so the others that hadn't finished play again from the start
-    /// (`replay(_:)`), and working taps cut off with them wait to play again in full through
-    /// `updateWorkingCue()`. Returns whether it stopped the player.
-    @discardableResult
-    private func cutOffCues(on pipeline: Pipeline, where isCutOff: (SoundCue) -> Bool) -> Bool {
-        guard unfinishedCues.contains(where: { isCutOff($0.cue) }) else { return false }
+    /// player stops every cue on it: returns the others that hadn't finished, for the caller to
+    /// play again from the start (`replay(_:)`), or nil if it didn't stop the player. Working taps
+    /// cut off wait to play again in full through `updateWorkingCue()`.
+    private func cutOffCues(on pipeline: Pipeline, where isCutOff: (SoundCue) -> Bool) -> [SoundCue]? {
+        guard unfinishedCues.contains(where: { isCutOff($0.cue) }) else { return nil }
         let otherCues = unfinishedCues.map(\.cue).filter { !isCutOff($0) }
         // For the echo log: the cut-off is known here, before any completion reports it. A
         // copy, not a new array.
@@ -2406,8 +2408,7 @@ public final class VoiceLoop {
         if cutOff.contains(where: { $0.cue == .agentWorking }) {
             hasPlayedWorkingCue = false
         }
-        replay(otherCues)
-        return true
+        return otherCues
     }
 
     /// Plays `cues`, cut off before they finished, again from the start, in order. Not the
