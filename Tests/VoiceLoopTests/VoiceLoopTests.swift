@@ -499,6 +499,68 @@ import Testing
         #expect(kept(by: gate, capturedAt: 0.2) == 0..<4_800)
     }
 
+    @Test func aHoldSaysOnceWhereItsAudioBegan() throws {
+        let gate = MicrophoneGate()
+        gate.setEnabled(true)
+        // Pressed at 0.15 s, before the tap reached the buffer it falls in.
+        gate.open(at: host(0.15))
+        #expect(gate.takeHoldStart() == nil)
+        #expect(kept(by: gate, capturedAt: 0.1) == 2_400..<4_800)
+
+        let start = try #require(gate.takeHoldStart())
+        #expect(start.requested == host(0.15))
+        #expect(TimelineClock.milliseconds(from: start.requested, to: start.captured) == 0)
+        #expect(start.audioTime == audio(0.15))
+        #expect(gate.takeHoldStart() == nil)
+        #expect(kept(by: gate, capturedAt: 0.2) == 0..<4_800)
+        #expect(gate.takeHoldStart() == nil)
+    }
+
+    @Test func aPressTheTapHadAlreadyPassedBeginsWithTheNextBufferAndSaysHowLate() throws {
+        let gate = MicrophoneGate()
+        gate.setEnabled(true)
+        // The buffer the press falls in reached the tap before the press reached the gate.
+        #expect(kept(by: gate, capturedAt: 0.1).isEmpty)
+        gate.open(at: host(0.15))
+        #expect(kept(by: gate, capturedAt: 0.2) == 0..<4_800)
+
+        let start = try #require(gate.takeHoldStart())
+        #expect(TimelineClock.milliseconds(from: start.requested, to: start.captured) == 50)
+        #expect(start.audioTime == audio(0.2))
+    }
+
+    @Test func eachHoldSaysWhereItsAudioBeganEvenOnePressedBeforeTheLastReleaseWasReached() throws {
+        let gate = MicrophoneGate()
+        gate.setEnabled(true)
+        gate.open(at: host(0.12))
+        gate.close(at: host(0.14))
+        #expect(kept(by: gate, capturedAt: 0.1) == 960..<1_920)
+        #expect(try #require(gate.takeHoldStart()).audioTime == audio(0.12))
+
+        // Released and pressed again before the tap reached the release: the next hold begins
+        // with the buffer after it.
+        gate.open(at: host(0.25))
+        gate.close(at: host(0.27))
+        gate.open(at: host(0.28))
+        #expect(kept(by: gate, capturedAt: 0.2) == 2_400..<3_360)
+        #expect(try #require(gate.takeHoldStart()).audioTime == audio(0.25))
+        #expect(kept(by: gate, capturedAt: 0.3) == 0..<4_800)
+        let carriedOn = try #require(gate.takeHoldStart())
+        #expect(carriedOn.requested == host(0.28))
+        #expect(carriedOn.audioTime == audio(0.3))
+    }
+
+    @Test func aHoldThatKeepsNothingSaysNothing() {
+        let gate = MicrophoneGate()
+        gate.setEnabled(true)
+        #expect(kept(by: gate, capturedAt: 0.1).isEmpty)
+        // Pressed and released inside a buffer the tap has already passed.
+        gate.open(at: host(0.12))
+        gate.close(at: host(0.15))
+        #expect(kept(by: gate, capturedAt: 0.2).isEmpty)
+        #expect(gate.takeHoldStart() == nil)
+    }
+
     @Test func zeroingFramesSilencesAllButTheKeptOnes() throws {
         let format = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8))
