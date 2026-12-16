@@ -1225,6 +1225,50 @@ struct SoundCueTests {
         #expect(loop.state == .listening(partial: ""))
     }
 
+    @Test func theStartCueWaitsForTheNewEngineToSettleThenPlaysOnce() async throws {
+        let bed = VoiceTestBed()
+        bed.audio.recordsOutput = true
+        let loop = bed.makeLoop(soundCues: true)
+
+        try await loop.start()
+        defer { loop.stop() }
+        // How far the speaker had got as the start cue was scheduled: the start schedules it with
+        // no await after it, and the engines render on the main actor too.
+        let scheduledAt = bed.audio.output.count
+        #expect(await cuesPlayOut(on: bed))
+
+        let firstSound = try #require(bed.audio.output[scheduledAt...].firstIndex { abs($0) >= 0.001 })
+        // Less one render pass, in case one ran before the test went on.
+        let wait = startCueDelayFrames - Int(bed.audio.framesPerPass)
+        #expect(firstSound - scheduledAt >= wait)
+        #expect(abs(bed.audio.playedFrames - soundingFrames(of: .listeningStarted)) <= soundingFrames(of: .listeningStarted) / 10)
+    }
+
+    @Test func aStartCueCutOffAsTheNewEngineStopsWaitsForTheRestartedEngineToo() async throws {
+        let bed = VoiceTestBed()
+        bed.audio.recordsOutput = true
+        let loop = bed.makeLoop(soundCues: true)
+        try await loop.start()
+        defer { loop.stop() }
+        let engine = try #require(bed.audio.engines.last)
+
+        // As on the iPhone, the new engine stops by itself right after it starts, before the
+        // start cue has sounded. A stopped engine renders nothing, so the restarted one goes on
+        // from here.
+        engine.stop()
+        let stoppedAt = bed.audio.output.count
+        try await settle(.milliseconds(50))
+        postConfigurationChange(for: engine)
+        #expect(await eventually { engine.isRunning })
+        #expect(await cuesPlayOut(on: bed))
+
+        let firstSound = try #require(bed.audio.output.firstIndex { abs($0) >= 0.001 })
+        // Less 1 ms, for the engine's resampling of its output.
+        #expect(firstSound - stoppedAt >= startCueDelayFrames - 48)
+        #expect(abs(bed.audio.playedFrames - soundingFrames(of: .listeningStarted)) <= soundingFrames(of: .listeningStarted) / 10)
+        #expect(loop.state == .listening(partial: ""))
+    }
+
     @Test func aReactionCuePlaysWhileListeningAndNotWhileOff() async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop(soundCues: true)
@@ -1565,6 +1609,9 @@ private func heardSeconds(_ bed: VoiceTestBed) -> Double {
 private func soundingFrames(of cue: SoundCue) -> Int {
     cue.samples(sampleRate: 48_000).count { abs($0) >= 0.001 }
 }
+
+/// How many frames, at 48 kHz, the start cue waits on an engine that has just started.
+private let startCueDelayFrames = Int(VoiceLoop.startCueDelay / .seconds(1) * 48_000)
 
 /// Waits while `seconds` of audio go by, long after a cue would have ended. Whether they did.
 @MainActor

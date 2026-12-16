@@ -617,9 +617,10 @@ public final class VoiceLoop {
         }
         // Adam can talk now, also after a rebuild or an interruption. Does nothing if the engine
         // is being rebuilt; the rebuild's start plays it. With push-to-talk, he can talk only
-        // once he presses, which plays it then, and while muted only once he unmutes.
+        // once he presses, which plays it then, and while muted only once he unmutes. It waits
+        // for the new engine's output to settle (see `startCueDelay`).
         if !isPushToTalk && !isInputMuted {
-            play(.listeningStarted)
+            play(.listeningStarted, leadIn: Self.startCueDelay / .seconds(1))
         }
         // Replies carried over a rebuild, or queued while starting. Does nothing if the engine
         // is being rebuilt.
@@ -989,12 +990,26 @@ public final class VoiceLoop {
     /// engine. A cue still playing finishes first. Returns whether it plays.
     @discardableResult
     public func play(_ cue: SoundCue) -> Bool {
+        // The working cue starts once the reply before it is out of the pitch shift.
+        play(cue, leadIn: cue == .agentWorking ? workingCueLeadIn : 0)
+    }
+
+    /// How long the start cue waits, as silence ahead of it on the cue player, when it plays on
+    /// an engine that has only just started or restarted. Played the moment a new engine started,
+    /// it went unheard on the iPhone, though the stop cue, on an engine that has run a while, was
+    /// heard. Nothing says when a new engine's output reaches the speaker, so it waits a fixed
+    /// time: a third of a second, Adam's suggestion. Tune it here. Silence on the player rather
+    /// than a timer, so a cue the engine stops during the wait is still unfinished, and plays
+    /// again once the engine restarts.
+    nonisolated package static let startCueDelay: Duration = .milliseconds(330)
+
+    /// `play(_:)`, with `leadIn` seconds of silence ahead of `cue` on the cue player.
+    @discardableResult
+    private func play(_ cue: SoundCue, leadIn: Double) -> Bool {
         guard playsSoundCues, let pipeline, pipeline.engine.isRunning else { return false }
         lastCueID += 1
         let id = lastCueID
         unfinishedCues.append((id, cue))
-        // The working cue starts once the reply before it is out of the pitch shift.
-        let leadIn = cue == .agentWorking ? workingCueLeadIn : 0
         if cue == .agentWorking {
             shiftedReplyWasCutOff = false
         }
@@ -1509,8 +1524,9 @@ public final class VoiceLoop {
             try pipeline.restartEngine()
             echo.noteEngineStart()
             Self.log.notice("audio engine restarted", pipeline.formatContext)
+            // The start cue waits for the restarted engine's output, as at a start.
             for cue in interruptedCues where cue != .agentWorking {
-                play(cue)
+                play(cue, leadIn: cue == .listeningStarted ? Self.startCueDelay / .seconds(1) : 0)
             }
             speakNextIfIdle()
             // Taps that waited for the engine, or for the reply it cut off. Not during a start,
