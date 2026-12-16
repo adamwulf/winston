@@ -142,6 +142,7 @@ struct LoginTests {
         await #expect(throws: TelegramLinkError.notStarted) { try await link.submitPassword("hunter2") }
         await #expect(throws: TelegramLinkError.notStarted) { try await link.logOut() }
         await #expect(throws: TelegramLinkError.notStarted) { try await link.botChats() }
+        await #expect(throws: TelegramLinkError.notStarted) { try await link.botChat(chat) }
         await #expect(throws: TelegramLinkError.notStarted) { try await link.history(in: chat, limit: 10) }
         await #expect(throws: TelegramLinkError.notStarted) { try await link.sendText("hello", to: chat) }
         await #expect(throws: TelegramLinkError.notStarted) {
@@ -270,6 +271,30 @@ struct ChatListTests {
             try await session.link.botChats()
         }
         #expect(session.fake.requests.last == .loadChats(limit: 100))
+    }
+
+    @Test func botChatFindsABotChatTDLibTookOutOfTheMainList() async throws {
+        let session = Session()
+        session.fake.addBotChat(id: 5, title: "Home", username: "home_bot")
+        // With no messages left, TDLib takes the chat out of the main chat list.
+        session.fake.deleteAllMessages(in: 5)
+        try await session.startAndLogIn()
+        #expect(try await session.link.botChats().isEmpty)
+
+        let bot = try await session.link.botChat(ChatID(5))
+
+        #expect(bot == BotChat(id: ChatID(5), title: "Home", username: "home_bot"))
+        #expect(session.fake.requests.suffix(2) == [.getChat(5), .getUser(5)])
+    }
+
+    @Test func botChatRethrowsTDLibsErrorForAChatItDoesNotKnow() async throws {
+        let session = Session()
+        try await session.startAndLogIn()
+
+        await #expect(throws: TelegramLinkError.tdlib(code: 400, message: "Chat not found")) {
+            try await session.link.botChat(ChatID(5))
+        }
+        #expect(session.fake.requests.last == .getChat(5))
     }
 }
 
@@ -621,6 +646,20 @@ struct UpdateTests {
             date: Date(timeIntervalSince1970: 1_700_000_000),
             text: "Build finished."
         )))
+    }
+
+    @Test func deletedMessagesArriveAsMessagesDeleted() async throws {
+        let session = Session()
+        session.fake.addHistory([
+            textMessage(id: 10, chatID: 5, "Two jobs are queued."),
+            textMessage(id: 11, chatID: 5, "Both are done."),
+        ])
+        try await session.startAndLogIn()
+
+        // Auto-delete removes the chat's last messages.
+        session.fake.deleteAllMessages(in: 5)
+
+        #expect(await session.nextEvent() == .messagesDeleted(chat: ChatID(5), messages: [MessageID(10), MessageID(11)]))
     }
 
     @Test func updateTDLibKitCannotDecodeIsSkipped() async throws {

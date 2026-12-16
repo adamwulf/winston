@@ -8,6 +8,8 @@ struct ChatScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(Presentations.self) private var presentations
     @State private var draft = ""
+    /// The chat chosen in the picker's menu to close, until the close is confirmed or cancelled.
+    @State private var chatToClose: BotChat?
     #if os(iOS)
     @State private var showingSettings = false
     #else
@@ -56,6 +58,7 @@ struct ChatScreen: View {
         .onDisappear {
             presentations.isShowingSettings = false
             presentations.isShowingAlert = false
+            presentations.isConfirmingClose = false
         }
         .safeAreaInset(edge: .top) {
             if let error = model.notificationErrorMessage {
@@ -122,7 +125,7 @@ struct ChatScreen: View {
             ContentUnavailableView {
                 Label("No Bot Chats", systemImage: "bubble.left.and.bubble.right")
             } description: {
-                Text("Start a chat with your bots in Telegram, then reload.")
+                Text("Start a chat with your bots in Telegram, then reload. A chat you closed comes back when its bot sends a new message.")
             } actions: {
                 Button("Reload") {
                     Task { await model.loadChats() }
@@ -174,6 +177,44 @@ struct ChatScreen: View {
         }
         .pickerStyle(.segmented)
         .fixedSize()
+        // Closing a chat is up to Adam: a long press (a right-click on the Mac) on the picker. A
+        // segment can't have a menu of its own, so the menu names each chat.
+        .contextMenu {
+            ForEach(model.chats) { chat in
+                Button("Close “\(chat.title)”", systemImage: "xmark.circle", role: .destructive) {
+                    chatToClose = chat
+                }
+            }
+        }
+        // Winston can't bring a closed chat back by itself until its bot writes, so it asks first.
+        .confirmationDialog(
+            "Close “\(chatToClose?.title ?? "")”?",
+            isPresented: Binding {
+                chatToClose != nil
+            } set: { isShowing in
+                if !isShowing { chatToClose = nil }
+            },
+            titleVisibility: .visible,
+            presenting: chatToClose
+        ) { chat in
+            Button("Close Chat", role: .destructive) {
+                model.closeChat(chat.id)
+            }
+        } message: { chat in
+            Text("Winston stops showing this chat until \(chat.title) sends a new message or you open one of its notifications. The chat stays in Telegram.")
+        }
+        // As the settings sheet does: a notification tap or Siri brings a chat to the front, and a
+        // file opened in Winston needs its agent sheet.
+        .onChange(of: model.chatOpenCount) {
+            chatToClose = nil
+        }
+        .onChange(of: model.openedFileCount) {
+            chatToClose = nil
+        }
+        // So the agent sheet and Siri's voice mode wait for it, as for the other presentations.
+        .onChange(of: chatToClose != nil, initial: true) { _, isConfirming in
+            presentations.isConfirmingClose = isConfirming
+        }
     }
 
     private var showingError: Binding<Bool> {

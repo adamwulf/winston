@@ -101,6 +101,17 @@ struct MessageList: View {
                 }
             }
         }
+        // A chat with no messages, as once auto-delete has removed them all, says so. Not while its
+        // history is still loading.
+        .overlay {
+            if let chat = model.currentChat, model.messages[chat.id]?.isEmpty == true {
+                ContentUnavailableView(
+                    "No Messages",
+                    systemImage: "bubble.left.and.bubble.right",
+                    description: Text("Messages with \(chat.title) show here.")
+                )
+            }
+        }
         // Each chat gets its own scroll view, which opens at its newest message. One shared scroll
         // view kept the last chat's offset on a switch, then the newest-message change above animated
         // down from there.

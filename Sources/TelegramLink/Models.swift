@@ -164,6 +164,9 @@ public enum ChatEvent: Sendable, Equatable {
     case sendSucceeded(chat: ChatID, oldID: MessageID, message: ChatMessage)
     /// A pending outgoing message failed to send. `message` is its temporary (pending) ID.
     case sendFailed(chat: ChatID, message: MessageID, error: String)
+    /// Messages were deleted, as auto-delete does once each expires, or can no longer be seen.
+    /// Not ones TDLib only dropped from its cache, which are still there.
+    case messagesDeleted(chat: ChatID, messages: [MessageID])
 }
 
 public enum TelegramLinkError: Error, Sendable, Equatable {

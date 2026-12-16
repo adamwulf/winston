@@ -16,6 +16,10 @@ import AppKit
 /// UserDefaults keys for the settings AppModel persists.
 private enum StorageKey {
     static let selectedChatID = "selectedChatID"
+    /// The IDs of the bot chats shown, so each stays after Telegram stops listing it (see `keptChats`).
+    static let shownChatIDs = "shownChatIDs"
+    /// The bot chats Adam closed, as JSON: chat ID strings to `ClosedChat`s (see `closedChats`).
+    static let closedChats = "closedChats"
     static let pauseThreshold = "pauseThreshold"
     static let voiceIdentifier = "voiceIdentifier"
     static let kokoroModelVariant = "kokoroModelVariant"
@@ -27,6 +31,15 @@ private enum StorageKey {
     static let pronunciationsFirstLaunch = "pronunciationsFirstLaunch"
     /// Set once a merge brought in another device's pronunciations, deduplicated by word.
     static let pronunciationsMergedFromICloud = "pronunciationsMergedFromICloud"
+}
+
+/// A bot chat Adam closed (see `AppModel.closeChat(_:)`).
+private struct ClosedChat: Codable {
+    /// When it was closed, to the second, as Telegram dates messages.
+    var closedAt: Date
+    /// The newest of its bot's messages shown then, or 0: a reply in the second of the close counts
+    /// only if it is newer.
+    var newestReply: MessageID
 }
 
 /// Owns all app state: the Telegram session, the bot chats and their messages, and the voice loop.
@@ -52,6 +65,19 @@ public final class AppModel {
     }
     public private(set) var chatsLoaded = false
     public private(set) var chatsError: String?
+    /// The bot chats Adam closed (see `closeChat(_:)`). Telegram still lists a closed chat while it
+    /// has messages; Winston leaves it out until its bot writes again (see `reopens(_:closed:)`).
+    /// Persisted.
+    @ObservationIgnored private var closedChats: [ChatID: ClosedChat] {
+        didSet {
+            let saved = Dictionary(uniqueKeysWithValues: closedChats.map { ($0.key.description, $0.value) })
+            do {
+                defaults.set(try JSONEncoder().encode(saved), forKey: StorageKey.closedChats)
+            } catch {
+                Self.log.error("saving closed chats failed", error.logContext())
+            }
+        }
+    }
     /// Each notification tap dismisses the iOS settings sheet, even for the same chat.
     public private(set) var notificationOpenCount = 0
     private var voiceModeOpenCount = 0
@@ -228,9 +254,17 @@ public final class AppModel {
     private let pronunciationSuggester: any PronunciationSuggester
     /// Where the settings persist.
     @ObservationIgnored private let defaults: UserDefaults
+    /// The time, for when a chat is closed. Tests pass a fixed one.
+    @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private var started = false
     @ObservationIgnored private var isLoadingChats = false
     @ObservationIgnored private var reloadChatsForNotification = false
+    /// Set when a new message reopens a closed chat, so the chats load again to show it, after the
+    /// load under way if there is one.
+    @ObservationIgnored private var reloadChatsForReopenedChat = false
+    /// The messages deleted while the chats load, by chat, so a history TDLib read before a deletion
+    /// doesn't put them back.
+    @ObservationIgnored private var deletedWhileLoading: [ChatID: Set<MessageID>] = [:]
     @ObservationIgnored private var pendingNotification: TelegramNotification?
     @ObservationIgnored private var sessionGeneration = 0
     /// Whether the app is in the foreground, which TDLib's `online` option follows once logged in.
@@ -274,8 +308,9 @@ public final class AppModel {
 
     /// Tests pass a link over a fake TDLib, a voice loop on offline audio, defaults of their own,
     /// a fake pronunciation suggester, folders of their own as the inboxes for opened files, a
-    /// share outbox in a folder of their own, and a fake sync store or none. `hasCredentials`
-    /// defaults to whether there is a link; only previews have one without the other.
+    /// share outbox in a folder of their own, a fake sync store or none, and a clock of their own
+    /// for when a chat is closed, or none. `hasCredentials` defaults to whether there is a link;
+    /// only previews have one without the other.
     package init(
         link: TelegramLink?,
         voiceLoop: VoiceLoop,
@@ -284,8 +319,10 @@ public final class AppModel {
         pronunciationSuggester: any PronunciationSuggester = OnDevicePronunciationSuggester(),
         openedFileInboxes: [URL] = [],
         shareOutbox: ShareOutbox? = nil,
-        pronunciationSyncStore: (any PronunciationSyncStore)? = nil
+        pronunciationSyncStore: (any PronunciationSyncStore)? = nil,
+        now: @escaping @MainActor () -> Date = { .now }
     ) {
+        self.now = now
         self.link = link
         pushRegistration = PushRegistration(link: link)
         self.voiceLoop = voiceLoop
@@ -296,6 +333,7 @@ public final class AppModel {
         openedFileFolder = URL.temporaryDirectory.appending(path: "OpenedFiles", directoryHint: .isDirectory)
         self.shareOutbox = shareOutbox
         selectedChatID = (defaults.object(forKey: StorageKey.selectedChatID) as? Int64).map(ChatID.init)
+        closedChats = Self.savedClosedChats(in: defaults)
         pauseThreshold = defaults.object(forKey: StorageKey.pauseThreshold) as? Double ?? 1.2
         voiceIdentifier = defaults.string(forKey: StorageKey.voiceIdentifier)
         kokoroModelVariant = Self.savedKokoroModelVariant(in: defaults)
@@ -767,6 +805,10 @@ public final class AppModel {
                 // closes for the app to quit: it sends them on the next launch, from their files.
                 loggedOutSessionGeneration = sessionGeneration
                 discardOpenedFileUploads()
+                // The chats kept and closed were the account's, and the next login may be another
+                // one's: a bot's chat has the same ID in each. TDLib forgets the account's chats too.
+                shownChatIDs = []
+                closedChats = [:]
             }
             clearSession()
         case .closed:
@@ -847,10 +889,17 @@ public final class AppModel {
             }
             guard authState == .ready, generation == sessionGeneration,
                   pendingNotification == notification else { return }
-            pendingNotification = nil
             if isBotChat(notification.chatID) {
+                pendingNotification = nil
                 selectedChatID = notification.chatID
+            } else if closedChats[notification.chatID] != nil {
+                // Tapping a closed chat's alert opens it again. The tap stays pending for the load
+                // that shows the chat, which then opens it: the next one, after any under way.
+                markReopened(notification.chatID, by: "notification")
+                reloadChatsForReopenedChat = true
+                if !isLoadingChats { Task { await loadChats() } }
             } else {
+                pendingNotification = nil
                 notificationErrorMessage = "This chat isn't available in Winston. Open it in Telegram."
             }
         } catch {
@@ -897,25 +946,52 @@ public final class AppModel {
         }
         let generation = sessionGeneration
         isLoadingChats = true
+        // This load shows a chat reopened before now.
+        reloadChatsForReopenedChat = false
+        deletedWhileLoading = [:]
         Self.log.info("chat load started")
         defer {
             isLoadingChats = false
+            deletedWhileLoading = [:]
             let needsReload = (reloadChatsForNotification && pendingNotification != nil)
+                || reloadChatsForReopenedChat
                 || generation != sessionGeneration
             reloadChatsForNotification = false
+            reloadChatsForReopenedChat = false
             if needsReload, authState == .ready {
                 Task { await loadChats() }
             }
         }
         chatsError = nil
         do {
-            // botChats() lists every bot chat by recency. Drop @BotFather and sort by title so the picker is stable.
-            let loadedChats = try await link.botChats()
+            // botChats() lists every bot chat in Telegram's main chat list by recency. Drop @BotFather.
+            let listedChats = try await link.botChats()
                 .filter { $0.username?.lowercased() != "botfather" }
-                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            let repliedChats = await closedChatsWithReplies(in: listedChats, link: link)
+            let kept = await keptChats(missingFrom: listedChats, link: link)
+            // Nothing is saved for a session that has ended, as after a logout.
             guard generation == sessionGeneration else { return }
-            Self.log.info("bot chats loaded", ["count": loadedChats.count])
+            for chat in repliedChats {
+                closedChats[chat] = nil
+                Self.log.notice("closed chat reopened", ["chatID": chat, "by": "reply"])
+            }
+            // Leave out the chats Adam closed, one closed while this load ran included. Sort by title
+            // so the picker is stable.
+            let loadedChats = (listedChats + kept.chats)
+                .filter { closedChats[$0.id] == nil }
+                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            Self.log.info("bot chats loaded", [
+                "count": loadedChats.count,
+                "kept": kept.chats.count,
+                "forgotten": kept.forgottenIDs.count,
+            ])
             chats = loadedChats
+            // Added to, not replaced: a chat reopened while this load ran was saved meanwhile.
+            var saved = shownChatIDs.filter { !kept.forgottenIDs.contains($0) }
+            for id in chats.map(\.id) where !saved.contains(id) {
+                saved.append(id)
+            }
+            shownChatIDs = saved
             chatsLoaded = true
             if currentChat == nil {
                 selectedChatID = chats.first?.id
@@ -936,8 +1012,13 @@ public final class AppModel {
         guard generation == sessionGeneration else { return }
         for chat in chats {
             do {
-                let history = try await link.history(in: chat.id, limit: 50)
+                let read = try await link.history(in: chat.id, limit: 50)
                 guard generation == sessionGeneration else { return }
+                // Closed while its history loaded.
+                guard isBotChat(chat.id) else { continue }
+                // Not the messages deleted since TDLib read them, as auto-delete does.
+                let deleted = deletedWhileLoading[chat.id] ?? []
+                let history = read.filter { !deleted.contains($0.id) }
                 // Keep anything that arrived as an event while the history was loading.
                 let historyIDs = Set(history.map(\.id))
                 let shown = messages[chat.id] ?? []
@@ -960,9 +1041,132 @@ public final class AppModel {
             } catch {
                 Self.log.error("loading chat history failed", error.logContext(["chatID": chat.id.description]))
                 guard generation == sessionGeneration else { return }
+                guard isBotChat(chat.id) else { continue }
                 errorMessage = "Couldn't load the history for \(chat.title): \(userMessage(for: error))"
             }
         }
+    }
+
+    /// The bot chats shown before, as saved, that `listed`, Telegram's main chat list, leaves out.
+    /// Telegram takes a chat off its lists once it has no messages, as when auto-delete has removed
+    /// them all, but the chat is still there, and its bot's next message comes to it, so Winston
+    /// keeps showing it. One TDLib doesn't know, or that is no longer a bot chat, is left out and
+    /// forgotten, in `forgottenIDs`. One TDLib couldn't look up for another reason, such as closing
+    /// as the app quits, stays saved, and stays shown if it is now.
+    private func keptChats(
+        missingFrom listed: [BotChat],
+        link: TelegramLink
+    ) async -> (chats: [BotChat], forgottenIDs: Set<ChatID>) {
+        let listedIDs = Set(listed.map(\.id))
+        var kept: [BotChat] = []
+        var forgottenIDs: Set<ChatID> = []
+        for id in shownChatIDs where !listedIDs.contains(id) {
+            do {
+                if let chat = try await link.botChat(id) {
+                    kept.append(chat)
+                } else {
+                    Self.log.notice("shown chat left out: no longer a bot chat", ["chatID": id])
+                    forgottenIDs.insert(id)
+                }
+            } catch TelegramLinkError.tdlib(let code, _) where code == 400 {
+                Self.log.notice("shown chat left out: TDLib doesn't know it", ["chatID": id, "tdlibCode": code])
+                forgottenIDs.insert(id)
+            } catch {
+                Self.log.error("shown chat couldn't be looked up", error.tdlibLogCodes(["chatID": id.description]))
+                if let shown = chats.first(where: { $0.id == id }) {
+                    kept.append(shown)
+                }
+            }
+        }
+        return (kept, forgottenIDs)
+    }
+
+    /// Closes a bot chat: Winston stops showing it, now and after a relaunch, even while Telegram
+    /// still lists it, until its bot sends a new message or its alert is tapped. Telegram's chat is
+    /// left as it is. If it was the chat shown, the first chat left is shown, and voice mode, which
+    /// was talking to it, ends.
+    public func closeChat(_ chat: ChatID) {
+        guard isBotChat(chat) else { return }
+        let newestReply = messages[chat]?.filter { !$0.isOutgoing }.map(\.id).max() ?? MessageID(0)
+        closedChats[chat] = ClosedChat(
+            closedAt: Date(timeIntervalSince1970: now().timeIntervalSince1970.rounded(.down)),
+            newestReply: newestReply
+        )
+        Self.log.notice("chat closed", ["chatID": chat, "newestReplyID": newestReply])
+        chats.removeAll { $0.id == chat }
+        shownChatIDs.removeAll { $0 == chat }
+        messages[chat] = nil
+        typingChats.remove(chat)
+        guard selectedChatID == chat else { return }
+        if isVoiceMode { leaveVoiceMode() }
+        selectedChatID = chats.first?.id
+    }
+
+    /// Whether `message` brings back a `closed` chat: a message from its bot sent after the close,
+    /// or in the same second (Telegram dates messages to the second) and newer than the ones shown
+    /// then. Not one of Adam's own, sent from Winston before the close or from another Telegram app.
+    private static func reopens(_ message: ChatMessage, closed: ClosedChat) -> Bool {
+        guard !message.isOutgoing else { return false }
+        return message.date > closed.closedAt || (message.date == closed.closedAt && message.id > closed.newestReply)
+    }
+
+    /// How many of a closed chat's newest messages a load looks through for a reply since the close:
+    /// as many as a chat's history shows.
+    private static let closedChatMessagesChecked = 50
+
+    /// The chats in `listed`, Telegram's main chat list, that Adam closed and whose bot has written
+    /// since, as while Winston wasn't running. One whose messages can't be read stays closed.
+    private func closedChatsWithReplies(in listed: [BotChat], link: TelegramLink) async -> [ChatID] {
+        var replied: [ChatID] = []
+        for chat in listed {
+            guard let closed = closedChats[chat.id] else { continue }
+            do {
+                let newest = try await link.history(in: chat.id, limit: Self.closedChatMessagesChecked)
+                if newest.contains(where: { Self.reopens($0, closed: closed) }) {
+                    replied.append(chat.id)
+                }
+            } catch {
+                Self.log.error("closed chat's messages unread", error.tdlibLogCodes(["chatID": chat.id.description]))
+            }
+        }
+        return replied
+    }
+
+    /// Opens a closed chat again, and loads the chats to show it.
+    private func reopen(_ chat: ChatID, by reason: String) {
+        markReopened(chat, by: reason)
+        reloadChatsForReopenedChat = true
+        Task { await loadChats() }
+    }
+
+    /// Takes a chat off the closed chats, for the next load to show. It is saved as shown at once,
+    /// so a load finds it by ID even if Telegram doesn't list it, as when the chat is archived or has
+    /// no messages left, or if that load fails and its messages expire before the next one.
+    private func markReopened(_ chat: ChatID, by reason: String) {
+        closedChats[chat] = nil
+        if !shownChatIDs.contains(chat) { shownChatIDs.append(chat) }
+        Self.log.notice("closed chat reopened", ["chatID": chat, "by": reason])
+    }
+
+    /// The IDs of the bot chats shown, as saved, with any TDLib couldn't look up at the last load.
+    private var shownChatIDs: [ChatID] {
+        get { (defaults.array(forKey: StorageKey.shownChatIDs) as? [Int64] ?? []).map(ChatID.init) }
+        set { defaults.set(newValue.map(\.rawValue), forKey: StorageKey.shownChatIDs) }
+    }
+
+    /// The closed chats as `closedChats` saves them.
+    private static func savedClosedChats(in defaults: UserDefaults) -> [ChatID: ClosedChat] {
+        guard let data = defaults.data(forKey: StorageKey.closedChats) else { return [:] }
+        let saved: [String: ClosedChat]
+        do {
+            saved = try JSONDecoder().decode([String: ClosedChat].self, from: data)
+        } catch {
+            log.error("reading closed chats failed", error.logContext())
+            return [:]
+        }
+        return Dictionary(uniqueKeysWithValues: saved.compactMap { chat, closed in
+            Int64(chat).map { (ChatID($0), closed) }
+        })
     }
 
     private func isBotChat(_ chat: ChatID) -> Bool {
@@ -983,7 +1187,11 @@ public final class AppModel {
         switch event {
         case .newMessage(let message):
             guard isBotChat(message.chatID) else {
-                logIgnoredMessage(message)
+                if let closed = closedChats[message.chatID], Self.reopens(message, closed: closed) {
+                    reopen(message.chatID, by: "reply")
+                } else {
+                    logIgnoredMessage(message)
+                }
                 return
             }
             let isNew = upsert(message, replacing: message.id)
@@ -1054,6 +1262,19 @@ public final class AppModel {
         case .sendFailed(let chat, let id, let error):
             updateMessage(id, in: chat) { $0.sendState = .failed(error) }
             settleUpload(of: PendingMessage(chat: chat, id: id), .failed(error))
+        case .messagesDeleted(let chat, let ids):
+            // Auto-delete removes each message as it expires. The chat stays, with "No Messages"
+            // once the last one goes.
+            if isLoadingChats {
+                deletedWhileLoading[chat, default: []].formUnion(ids)
+            }
+            guard var shown = messages[chat] else { return }
+            let deleted = Set(ids)
+            let before = shown.count
+            shown.removeAll { deleted.contains($0.id) }
+            guard shown.count != before else { return }
+            messages[chat] = shown
+            Self.log.info("messages deleted", ["chatID": chat, "count": before - shown.count, "left": shown.count])
         }
     }
 

@@ -32,6 +32,23 @@ Copy `App/Config/Secrets.example.xcconfig` to `App/Config/Secrets.xcconfig`
 (gitignored) and fill in `TG_API_ID` / `TG_API_HASH` from
 <https://my.telegram.org> → API development tools.
 
+## Chats
+
+The picker at the top lists Adam's private chats with bots (not @BotFather).
+A chat stays once shown, across launches, even after every message in it is
+deleted, as auto-delete does: TDLib then leaves it out of the main chat list,
+so Winston saves the IDs of the chats it shows and looks those up by ID. An
+empty chat says No Messages. A message leaves the chat when TDLib reports it
+deleted. TDLib doesn't report every auto-deletion: once it has unloaded an
+older message from memory, that message can stay on screen until the next
+launch.
+
+Only Adam closes a chat: a long press on the picker (a right-click on the Mac)
+lists Close for each chat, then asks to confirm. Telegram's chat is left as it
+is. A closed chat comes back when Winston sees a new message from its bot
+(not one that expired before Winston ran again), or when its alert is tapped.
+Logging out forgets which chats were kept and closed.
+
 ## iOS push notifications
 
 Settings → Notifications → Enable Notifications asks for permission. Winston requests
@@ -42,7 +59,7 @@ No Winston server is needed: Telegram sends ordinary APNs alerts directly to App
 
 Alerts follow the account's Telegram notification settings, including non-bot chats.
 Winston does not change those cloud settings. Tapping a private bot alert selects its
-chat after login and chat loading; other alerts open the app without navigating to a
+chat after login and chat loading, opening it again if it was [closed](#chats); other alerts open the app without navigating to a
 group or secret chat. If Telegram includes the receiving account ID, Winston checks it
 before opening the chat. Single-account payloads can omit that ID.[^2]
 The current chat does not show a duplicate foreground banner. Push does not start
@@ -169,7 +186,7 @@ can't see them.
 | The Kokoro voices' 335 MB model | `KokoroEngine`, as `kokoro` in `VoiceEnvironment` | `FakeKokoro`: loads when the test says so, renders each sentence as a 0.2 s tone, keeps track of whether its model is stored, and has the dictionary words and phoneme symbols the test gives it |
 | Apple's on-device language model | `PronunciationSuggester`, as `pronunciationSuggester` in `AppModel`'s package init | `FakePronunciationSuggester`: available unless the test gives a reason it isn't, answers each request with the next answer the test gave it, can hold each answer back until the test lets it go, and notes which requests were cancelled |
 | A system language and installed voices it can change | `languageCode` and `systemVoices` in `VoiceEnvironment` | `VoiceTestBed`: American English and the Mac's own voices unless a test sets others, and a record of each time the loop lists the voices |
-| A day going by | `now` in `VoiceEnvironment` | `VoiceTestBed.now`: stands still until a test moves it |
+| A day going by | `now` in `VoiceEnvironment`, and `now` in `AppModel`'s package init, the time a chat is closed at | `VoiceTestBed.now`: stands still until a test moves it. For `AppModel`, a fixed time a test passes to `Harness` |
 | The app's standard user defaults | `kokoroUnchosenSince` and `setKokoroUnchosenSince` in `VoiceEnvironment` | `VoiceTestBed.kokoroUnchosenSince`: kept in memory; a loop made later on the same bed sees it, as after a relaunch |
 | iCloud's key-value store | `PronunciationSyncStore`, as `pronunciationSyncStore` in `AppModel`'s package init (nil, no sync, unless a test passes one) | `FakePronunciationSyncStore`: one device's copy of the store, in memory, with every save it made; `receive(_:)` is another device's write arriving, and `arriveUnannounced(_:)` one that came while the app was away, which `refresh()` brings in |
 

@@ -62,6 +62,11 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
         var isLoggedIn: Bool
         var passwordHint: String?
         var chats: [Chat] = []
+        /// Chats TDLib still knows but has taken out of the main chat list, which `getChats`
+        /// leaves out.
+        var chatsOffTheList: Set<Int64> = []
+        /// Chats in the Archive chat list, which stay out of the main list when a message comes.
+        var archivedChats: Set<Int64> = []
         var users: [Int64: User] = [:]
         /// Each chat's messages, in the order they were added.
         var messages: [Int64: [Message]] = [:]
@@ -191,12 +196,35 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
     }
 
     /// Puts messages in a chat's history without telling the link, as if they were already there.
+    /// A chat taken out of the main chat list goes back in, as TDLib puts it back with a new message.
     package func addHistory(_ messages: [Message]) {
         withState { state in
             for message in messages {
                 state.messages[message.chatId, default: []].append(message)
+                state.chatsOffTheList.remove(message.chatId)
             }
         }
+    }
+
+    /// Moves a chat to the Archive chat list, out of the main list, where it stays when a message
+    /// comes, as a muted chat does.
+    package func archive(_ chatID: Int64) {
+        withState { _ = $0.archivedChats.insert(chatID) }
+    }
+
+    /// Deletes every message in a chat, as auto-delete does once the last one expires, and tells
+    /// the link. TDLib then takes the chat out of the main chat list, since it has no last message,
+    /// but still knows it: `getChat` and `getUser` answer for it as before.
+    package func deleteAllMessages(in chatID: Int64) {
+        let deleted = withState { state in
+            let deleted = (state.messages[chatID] ?? []).map(\.id)
+            state.messages[chatID] = nil
+            state.chatsOffTheList.insert(chatID)
+            return deleted
+        }
+        send(.updateDeleteMessages(UpdateDeleteMessages(
+            chatId: chatID, fromCache: false, isPermanent: true, messageIds: deleted
+        )))
     }
 
     /// The most messages one `getChatHistory` returns. TDLib often returns only a few.
@@ -492,7 +520,9 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
 
     package func getChats(chatList: ChatList?, limit: Int?) async throws -> Chats {
         try await begin(.getChats(limit: limit), .getChats)
-        let ids = withState { $0.chats.map(\.id) }
+        let ids = withState { state in
+            state.chats.map(\.id).filter { !state.chatsOffTheList.contains($0) && !state.archivedChats.contains($0) }
+        }
         return Chats(chatIds: ids, totalCount: ids.count)
     }
 
