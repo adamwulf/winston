@@ -76,7 +76,7 @@ final class Harness {
     /// whose chats and messages TDLib kept, as after the app is relaunched. Start it with
     /// `startAndLoadChats(of:)`.
     func relaunchedModelOnTheSameAccount() -> AppModel {
-        AppModel(link: fake.makeLink(typingTimeout: .seconds(60)), voiceLoop: VoiceTestBed().makeLoop(), defaults: defaults)
+        AppModel(link: fake.makeLink(), voiceLoop: VoiceTestBed().makeLoop(), defaults: defaults)
     }
 
     /// Two bot chats, Home (chat 1) and Laptop (chat 2), listed newest first as TDLib does,
