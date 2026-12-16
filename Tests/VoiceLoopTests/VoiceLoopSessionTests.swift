@@ -1232,15 +1232,10 @@ struct SoundCueTests {
 
         try await loop.start()
         defer { loop.stop() }
-        // How far the speaker had got as the start cue was scheduled: the start schedules it with
-        // no await after it, and the engines render on the main actor too.
         let scheduledAt = bed.audio.output.count
         #expect(await cuesPlayOut(on: bed))
 
-        let firstSound = try #require(bed.audio.output[scheduledAt...].firstIndex { abs($0) >= 0.001 })
-        // Less one render pass, in case one ran before the test went on.
-        let wait = startCueDelayFrames - Int(bed.audio.framesPerPass)
-        #expect(firstSound - scheduledAt >= wait)
+        #expect(startCueSounds(on: bed, waitingFrom: scheduledAt))
         #expect(abs(bed.audio.playedFrames - soundingFrames(of: .listeningStarted)) <= soundingFrames(of: .listeningStarted) / 10)
     }
 
@@ -1252,9 +1247,10 @@ struct SoundCueTests {
         defer { loop.stop() }
         let engine = try #require(bed.audio.engines.last)
 
-        // As on the iPhone, the new engine stops by itself right after it starts, before the
-        // start cue has sounded. A stopped engine renders nothing, so the restarted one goes on
-        // from here.
+        // As on the iPhone, the new engine stops by itself right after it starts: here two
+        // passes (170 ms) into the start cue's wait. A stopped engine renders nothing, so the
+        // restarted one goes on from here.
+        bed.audio.render(passes: 2)
         engine.stop()
         let stoppedAt = bed.audio.output.count
         try await settle(.milliseconds(50))
@@ -1262,11 +1258,55 @@ struct SoundCueTests {
         #expect(await eventually { engine.isRunning })
         #expect(await cuesPlayOut(on: bed))
 
-        let firstSound = try #require(bed.audio.output.firstIndex { abs($0) >= 0.001 })
-        // Less 1 ms, for the engine's resampling of its output.
-        #expect(firstSound - stoppedAt >= startCueDelayFrames - 48)
+        #expect(startCueSounds(on: bed, waitingFrom: stoppedAt))
         #expect(abs(bed.audio.playedFrames - soundingFrames(of: .listeningStarted)) <= soundingFrames(of: .listeningStarted) / 10)
         #expect(loop.state == .listening(partial: ""))
+    }
+
+    @Test func aReplyThatCutsOffTheWorkingTapsLeavesTheStartCueItsWait() async throws {
+        let bed = VoiceTestBed()
+        bed.audio.recordsOutput = true
+        let loop = bed.makeLoop(soundCues: true)
+        // The bot was already typing, so the working taps are queued behind the start cue.
+        loop.isAgentWorking = true
+        try await loop.start()
+        defer { loop.stop() }
+        let scheduledAt = bed.audio.output.count
+
+        // Its reply comes during the start cue's wait, and cuts off the taps.
+        loop.speak("Done.")
+        #expect(await cuesPlayOut(on: bed))
+
+        // The system voice takes far longer to render its first words than the offline engine
+        // takes to render the wait, so the first sound is the start cue's.
+        #expect(startCueSounds(on: bed, waitingFrom: scheduledAt))
+    }
+
+    @Test func aMuteDuringTheStartCuesWaitCutsItOffAndPlaysTheStopCueAtOnce() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop(soundCues: true)
+        try await loop.start()
+        defer { loop.stop() }
+
+        loop.toggleInputMute()
+
+        #expect(loop.isInputMuted)
+        #expect(await playsOnce(.listeningStopped, on: bed))
+    }
+
+    @Test func aMuteDuringTheStartCuesWaitKeepsTheWorkingTapsForAfterTheStopCue() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop(soundCues: true)
+        loop.isAgentWorking = true
+        try await loop.start()
+        defer { loop.stop() }
+
+        loop.toggleInputMute()
+
+        #expect(await audioGoesBy(on: bed))
+        let expected = soundingFrames(of: .listeningStopped) + soundingFrames(of: .agentWorking)
+        #expect(abs(bed.audio.playedFrames - expected) <= expected / 10)
+        #expect(loop.hasPlayedWorkingCue)
     }
 
     @Test func aReactionCuePlaysWhileListeningAndNotWhileOff() async throws {
@@ -1610,8 +1650,18 @@ private func soundingFrames(of cue: SoundCue) -> Int {
     cue.samples(sampleRate: 48_000).count { abs($0) >= 0.001 }
 }
 
-/// How many frames, at 48 kHz, the start cue waits on an engine that has just started.
-private let startCueDelayFrames = Int(VoiceLoop.startCueDelay / .seconds(1) * 48_000)
+/// Whether the first sound in `OfflineAudio.output` from `scheduledAt` on starts
+/// `VoiceLoop.startCueDelay` after it, give or take 1 ms: the start cue, waiting on an engine that
+/// has just started or restarted. `scheduledAt` is how far the output had got as the cue was
+/// scheduled. A test reads it right after the call that schedules the cue: the loop schedules it
+/// with no await after it, and the offline engines render on the main actor too, so no pass
+/// renders in between.
+@MainActor
+private func startCueSounds(on bed: VoiceTestBed, waitingFrom scheduledAt: Int) -> Bool {
+    let delay = Int(VoiceLoop.startCueDelay / .seconds(1) * 48_000)
+    guard let firstSound = bed.audio.output[scheduledAt...].firstIndex(where: { abs($0) >= 0.001 }) else { return false }
+    return abs(firstSound - scheduledAt - delay) <= 48
+}
 
 /// Waits while `seconds` of audio go by, long after a cue would have ended. Whether they did.
 @MainActor

@@ -183,9 +183,10 @@ package func lastPassPlays(on bed: VoiceTestBed) async -> Bool {
 }
 
 /// Waits while the sound cues the loop has started play out, with any queued behind them. The
-/// longest run is the start cue with the working taps after it: 570 ms with the taps' lead-in,
-/// under eight passes of 4096 frames however they fall. Waits for twice that, 65,536 frames,
-/// in as many passes as that takes. Whether they were rendered.
+/// longest run is the start cue with the working taps after it: 900 ms with the start cue's wait
+/// on a new engine (`VoiceLoop.startCueDelay`) and the taps' lead-in, under thirteen passes of
+/// 4096 frames however they fall. Waits for 65,536 frames, sixteen such passes, in as many passes
+/// as that takes. Whether they were rendered.
 @MainActor
 package func cuesPlayOut(on bed: VoiceTestBed) async -> Bool {
     let frames = 16 * 4096
