@@ -507,8 +507,9 @@ session in time order, sort its lines by `tMs`.
 | 15 | "utterance sent" | `VoiceLoop.checkForPause`, where it yields[^11]; for a push-to-talk hold, `VoiceLoop.sendHeldUtterance`[^66] | `words`, `sinceVoiceMs`, `sinceChangeMs`, `endsSentence`; for a hold also `sinceReleaseMs` and `trigger` (`reported`: a result through the release read and nothing volatile; `finalized`: 0.5 s after finalizing returned; `timeout`; `teardown`: the loop stopped or rebuilt its engine first) |
 | 16 | "utterance discarded" | `VoiceLoop.discardCurrentUtterance`[^44] | `words` |
 | 17 | "barge-in timeline" | `VoiceLoop.silence`, after line 11, when a barge-in stopped the reply[^9] | `voiceToResultMs`, `resultToStopMs`, `voiceToStopMs` |
-| 18 | "talk started" | `VoiceLoop.beginTalking`, the push-to-talk button pressed[^67] | none; `audioMs` is the fed audio, which lags the press |
+| 18 | "talk started" | `VoiceLoop.beginTalking`, the push-to-talk button pressed[^67] | `pressDelayMs` (the touch to the press reaching the loop; left out for a press with no touch, such as VoiceOver's), `holdDelayMs` (the touch, or the line without one, to where the hold begins: 0 unless the start cue must play first). `audioMs` is the fed audio, which lags the press |
 | 19 | "talk ended" | `VoiceLoop.endTalking`, the button released[^68] | none |
+| 20 | "hold audio started" | recorded by `MicrophoneGate` when the tap keeps a hold's first frame[^69]; written by `VoiceLoop.checkForPause` | `lateMs` (where the hold was to begin to that frame's capture: above 0 when the tap had muted the start before the press arrived). Dated when the frame was captured; `audioMs` is where it lands |
 
 What the keys measure:
 
@@ -1052,3 +1053,4 @@ out("done wall=\(f3(box.elapsed()))")
 [^66]: [VoiceLoop.sendHeldUtterance](../../Sources/VoiceLoop/VoiceLoop.swift:VoiceLoop.sendHeldUtterance)
 [^67]: [VoiceLoop.beginTalking](../../Sources/VoiceLoop/VoiceLoop.swift:VoiceLoop.beginTalking)
 [^68]: [VoiceLoop.endTalking](../../Sources/VoiceLoop/VoiceLoop.swift:VoiceLoop.endTalking)
+[^69]: [MicrophoneGate.keptFrames](../../Sources/VoiceLoop/MicrophoneGate.swift:MicrophoneGate.keptFrames)
