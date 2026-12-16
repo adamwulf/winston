@@ -71,7 +71,7 @@ struct KeptChatsTests {
     }
 }
 
-/// Adam closes a bot chat, which Winston then leaves out.
+/// Adam closes a bot chat, which is then left out until its bot writes again.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ClosedChatsTests {
@@ -153,5 +153,36 @@ struct ClosedChatsTests {
         #expect(again.chats == [home])
         // Winston no longer asks TDLib for it.
         #expect(!harness.fake.requests.dropFirst(requestsBefore).contains(.getChat(2)))
+    }
+
+    @Test func aClosedChatComesBackWhenItsBotSendsANewMessage() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        model.closeChat(ChatID(1))
+
+        harness.fake.receive(textMessage(id: 12, chatID: 1, "Both jobs are done."))
+
+        #expect(await eventually {
+            model.chats == [home, laptop] && model.messages[ChatID(1)]?.last?.text == "Both jobs are done."
+        })
+        // The chat Adam is in stays chosen.
+        #expect(model.selectedChatID == ChatID(2))
+        let relaunched = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: relaunched))
+        #expect(relaunched.chats == [home, laptop])
+    }
+
+    @Test func aClosedChatWhoseBotWroteWhileWinstonWasNotRunningComesBackAtLaunch() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        harness.model.closeChat(ChatID(1))
+        harness.fake.addHistory([textMessage(id: 12, chatID: 1, "Both jobs are done.")])
+
+        let relaunched = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: relaunched))
+
+        #expect(relaunched.chats == [home, laptop])
+        #expect(relaunched.messages[ChatID(1)]?.last?.text == "Both jobs are done.")
     }
 }

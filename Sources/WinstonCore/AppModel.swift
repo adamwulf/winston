@@ -244,6 +244,9 @@ public final class AppModel {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var isLoadingChats = false
     @ObservationIgnored private var reloadChatsForNotification = false
+    /// Set when a new message reopens a closed chat, so the chats load again to show it, after the
+    /// load under way if there is one.
+    @ObservationIgnored private var reloadChatsForReopenedChat = false
     @ObservationIgnored private var pendingNotification: TelegramNotification?
     @ObservationIgnored private var sessionGeneration = 0
     /// Whether the app is in the foreground, which TDLib's `online` option follows once logged in.
@@ -911,12 +914,16 @@ public final class AppModel {
         }
         let generation = sessionGeneration
         isLoadingChats = true
+        // This load shows a chat reopened before now.
+        reloadChatsForReopenedChat = false
         Self.log.info("chat load started")
         defer {
             isLoadingChats = false
             let needsReload = (reloadChatsForNotification && pendingNotification != nil)
+                || reloadChatsForReopenedChat
                 || generation != sessionGeneration
             reloadChatsForNotification = false
+            reloadChatsForReopenedChat = false
             if needsReload, authState == .ready {
                 Task { await loadChats() }
             }
@@ -926,6 +933,7 @@ public final class AppModel {
             // botChats() lists every bot chat in Telegram's main chat list by recency. Drop @BotFather.
             let listedChats = try await link.botChats()
                 .filter { $0.username?.lowercased() != "botfather" }
+            await reopenClosedChats(withNewerMessagesIn: listedChats, link: link)
             let keptChats = await keptChats(missingFrom: listedChats, link: link)
             guard generation == sessionGeneration else { return }
             // Leave out the chats Adam closed, one closed while this load ran included. Sort by title
@@ -1026,6 +1034,31 @@ public final class AppModel {
         selectedChatID = chats.first?.id
     }
 
+    /// Reopens each chat in `listed`, Telegram's main chat list, that Adam closed and that has a
+    /// message newer than the newest it had then, as when its bot wrote while Winston wasn't running.
+    /// One whose newest message can't be read stays closed.
+    private func reopenClosedChats(withNewerMessagesIn listed: [BotChat], link: TelegramLink) async {
+        for chat in listed {
+            guard let closedAt = closedChats[chat.id] else { continue }
+            do {
+                guard let newest = try await link.history(in: chat.id, limit: 1).last?.id, newest > closedAt else { continue }
+                closedChats[chat.id] = nil
+                Self.log.notice("closed chat reopened", ["chatID": chat.id, "newestMessageID": newest])
+            } catch {
+                Self.log.notice("closed chat's newest message unread", error.logContext(["chatID": chat.id.description]))
+            }
+        }
+    }
+
+    /// Reopens a closed chat a message newer than its newest then came to, and loads the chats
+    /// again to show it.
+    private func reopen(_ chat: ChatID, for message: MessageID) {
+        closedChats[chat] = nil
+        Self.log.notice("closed chat reopened", ["chatID": chat, "newestMessageID": message])
+        reloadChatsForReopenedChat = true
+        Task { await loadChats() }
+    }
+
     /// The closed chats as `closedChats` saves them.
     private static func savedClosedChats(in defaults: UserDefaults) -> [ChatID: MessageID] {
         let saved = defaults.dictionary(forKey: StorageKey.closedChats) as? [String: Int64] ?? [:]
@@ -1052,7 +1085,11 @@ public final class AppModel {
         switch event {
         case .newMessage(let message):
             guard isBotChat(message.chatID) else {
-                logIgnoredMessage(message)
+                if let closedAt = closedChats[message.chatID], message.id > closedAt {
+                    reopen(message.chatID, for: message.id)
+                } else {
+                    logIgnoredMessage(message)
+                }
                 return
             }
             let isNew = upsert(message, replacing: message.id)
