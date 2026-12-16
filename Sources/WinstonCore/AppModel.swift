@@ -787,6 +787,10 @@ public final class AppModel {
                 // closes for the app to quit: it sends them on the next launch, from their files.
                 loggedOutSessionGeneration = sessionGeneration
                 discardOpenedFileUploads()
+                // The chats kept and closed were the account's, and the next login may be another
+                // one's: a bot's chat has the same ID in each. TDLib forgets the account's chats too.
+                shownChatIDs = []
+                closedChats = [:]
             }
             clearSession()
         case .closed:
@@ -839,6 +843,10 @@ public final class AppModel {
         notificationOpenCount += 1
         cancelVoiceModeLaunch()
         notificationErrorMessage = nil
+        // Tapping a closed chat's alert opens it again; the load below shows it.
+        if closedChats[notification.chatID] != nil {
+            markReopened(notification.chatID, by: "notification")
+        }
         pendingNotification = notification
         start()
         if authState == .ready {
@@ -1082,15 +1090,20 @@ public final class AppModel {
         return replied
     }
 
-    /// Opens a closed chat again, and loads the chats to show it. It is saved as shown at once, so
-    /// a load finds it by ID even if Telegram doesn't list it, as when the chat is archived, or if
-    /// this load fails and its messages expire before the next one.
+    /// Opens a closed chat again, and loads the chats to show it.
     private func reopen(_ chat: ChatID, by reason: String) {
+        markReopened(chat, by: reason)
+        reloadChatsForReopenedChat = true
+        Task { await loadChats() }
+    }
+
+    /// Takes a chat off the closed chats, for the next load to show. It is saved as shown at once,
+    /// so a load finds it by ID even if Telegram doesn't list it, as when the chat is archived or has
+    /// no messages left, or if that load fails and its messages expire before the next one.
+    private func markReopened(_ chat: ChatID, by reason: String) {
         closedChats[chat] = nil
         if !shownChatIDs.contains(chat) { shownChatIDs.append(chat) }
         Self.log.notice("closed chat reopened", ["chatID": chat, "by": reason])
-        reloadChatsForReopenedChat = true
-        Task { await loadChats() }
     }
 
     /// The IDs of the bot chats shown, as saved, with any TDLib couldn't look up at the last load.

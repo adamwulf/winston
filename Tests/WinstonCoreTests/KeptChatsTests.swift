@@ -100,6 +100,25 @@ struct KeptChatsTests {
         #expect(again.chats == [home, laptop])
     }
 
+    @Test func loggingOutForgetsTheKeptAndClosedChats() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        model.closeChat(ChatID(1))
+        harness.fake.deleteAllMessages(in: 2)
+
+        await model.logOut()
+        #expect(await eventually { model.authState == .needsPhoneNumber })
+        // Logging in again, maybe to another account, starts from Telegram's list alone.
+        try await model.submitPhoneNumber("+15551234567")
+        #expect(await eventually { model.authState == .needsCode })
+        try await model.submitCode("12345")
+        #expect(await eventually { model.authState == .ready && model.chatsLoaded })
+
+        // Home, closed before, is listed again; Laptop, kept before, isn't.
+        #expect(model.chats == [home])
+    }
+
     @Test func aMessageInAChatThatWasNeverShownDoesNotAddIt() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())

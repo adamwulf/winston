@@ -141,6 +141,20 @@ struct AppModelNotificationTests {
         #expect(harness.model.selectedChatID == ChatID(1))
     }
 
+    @Test func tappingAClosedChatsAlertOpensItAgain() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        harness.model.closeChat(ChatID(1))
+        // Its messages expire too, so Telegram no longer lists it.
+        harness.fake.deleteAllMessages(in: 1)
+
+        harness.model.openNotification(try target(chat: "1"))
+
+        #expect(await eventually { harness.model.selectedChatID == ChatID(1) })
+        #expect(harness.model.chats.map(\.title) == ["Home", "Laptop"])
+        #expect(harness.model.notificationErrorMessage == nil)
+    }
+
     private func target(chat: String, account: String? = nil) throws -> TelegramNotification {
         var payload: [AnyHashable: Any] = ["from_id": chat]
         payload["user_id"] = account
