@@ -254,6 +254,8 @@ public final class AppModel {
     private let pronunciationSuggester: any PronunciationSuggester
     /// Where the settings persist.
     @ObservationIgnored private let defaults: UserDefaults
+    /// The time, for when a chat is closed. Tests pass a fixed one.
+    @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private var started = false
     @ObservationIgnored private var isLoadingChats = false
     @ObservationIgnored private var reloadChatsForNotification = false
@@ -306,8 +308,9 @@ public final class AppModel {
 
     /// Tests pass a link over a fake TDLib, a voice loop on offline audio, defaults of their own,
     /// a fake pronunciation suggester, folders of their own as the inboxes for opened files, a
-    /// share outbox in a folder of their own, and a fake sync store or none. `hasCredentials`
-    /// defaults to whether there is a link; only previews have one without the other.
+    /// share outbox in a folder of their own, a fake sync store or none, and a clock of their own
+    /// for when a chat is closed, or none. `hasCredentials` defaults to whether there is a link;
+    /// only previews have one without the other.
     package init(
         link: TelegramLink?,
         voiceLoop: VoiceLoop,
@@ -316,8 +319,10 @@ public final class AppModel {
         pronunciationSuggester: any PronunciationSuggester = OnDevicePronunciationSuggester(),
         openedFileInboxes: [URL] = [],
         shareOutbox: ShareOutbox? = nil,
-        pronunciationSyncStore: (any PronunciationSyncStore)? = nil
+        pronunciationSyncStore: (any PronunciationSyncStore)? = nil,
+        now: @escaping @MainActor () -> Date = { .now }
     ) {
+        self.now = now
         self.link = link
         pushRegistration = PushRegistration(link: link)
         self.voiceLoop = voiceLoop
@@ -1084,7 +1089,7 @@ public final class AppModel {
         guard isBotChat(chat) else { return }
         let newestReply = messages[chat]?.filter { !$0.isOutgoing }.map(\.id).max() ?? MessageID(0)
         closedChats[chat] = ClosedChat(
-            closedAt: Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down)),
+            closedAt: Date(timeIntervalSince1970: now().timeIntervalSince1970.rounded(.down)),
             newestReply: newestReply
         )
         Self.log.notice("chat closed", ["chatID": chat, "newestReplyID": newestReply])

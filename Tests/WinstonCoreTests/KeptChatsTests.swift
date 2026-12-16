@@ -133,6 +133,24 @@ struct KeptChatsTests {
         #expect(model.chats == [home, laptop])
     }
 
+    @Test func aMessageDeletedWhileItsHistoryFirstLoadsIsNotShown() async throws {
+        let harness = Harness.withTwoBots()
+        harness.fake.hold(.chatHistoryReply)
+        let model = harness.model
+        model.start()
+        // At launch TDLib has read Home's history, none of it shown yet, and its answer is on the way.
+        #expect(await eventually { harness.fake.isWaiting(on: .chatHistoryReply) })
+
+        harness.fake.deleteAllMessages(in: 1)
+        // Updates reach the model in order: once the bot's typing has, the deletion has too.
+        harness.fake.setTyping(true, in: 2)
+        #expect(await eventually { model.typingChats.contains(ChatID(2)) })
+        harness.fake.release(.chatHistoryReply)
+
+        #expect(await eventually { model.messages[ChatID(2)] != nil })
+        #expect(model.messages[ChatID(1)] == [])
+    }
+
     @Test func loggingOutForgetsTheKeptAndClosedChats() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
@@ -264,25 +282,25 @@ struct ClosedChatsTests {
     }
 
     @Test func aBotReplyInTheSameSecondAsTheCloseBringsTheChatBack() async throws {
-        let harness = Harness.withTwoBots()
+        let harness = Harness.withTwoBots(now: { halfwayThroughTheCloseSecond })
         #expect(await harness.startAndLoadChats())
         let model = harness.model
         model.closeChat(ChatID(1))
 
-        // Telegram dates messages to the second.
-        harness.fake.receive(textMessage(id: 12, chatID: 1, date: Int(Date.now.timeIntervalSince1970), "Done."))
+        // Telegram dates messages to the second: this one, sent after the close, shares its second.
+        harness.fake.receive(textMessage(id: 12, chatID: 1, date: closeSecond, "Done."))
 
         #expect(await eventually { model.chats == [home, laptop] })
     }
 
     @Test func aReplyShownInTheSecondOfTheCloseDoesNotBringTheChatBack() async throws {
-        let harness = Harness.withTwoBots()
+        let harness = Harness.withTwoBots(now: { halfwayThroughTheCloseSecond })
         #expect(await harness.startAndLoadChats())
         let model = harness.model
-        harness.fake.receive(textMessage(id: 12, chatID: 1, date: Int(Date.now.timeIntervalSince1970), "Done."))
+        harness.fake.receive(textMessage(id: 12, chatID: 1, date: closeSecond, "Done."))
         #expect(await eventually { model.messages[ChatID(1)]?.last?.text == "Done." })
 
-        // Adam closes the chat with the reply already on screen, within the second.
+        // Adam closes the chat with the reply already on screen, within its second.
         model.closeChat(ChatID(1))
 
         let relaunched = harness.relaunchedModelOnTheSameAccount()
@@ -413,6 +431,12 @@ struct ClosedChatsTests {
         #expect(model.errorMessage == nil)
     }
 }
+
+/// A second, in seconds since 1970, that a test closes a chat in.
+private let closeSecond = 1_800_000_000
+
+/// Halfway through `closeSecond`: the time a test with a fixed clock closes a chat.
+private let halfwayThroughTheCloseSecond = Date(timeIntervalSince1970: Double(closeSecond) + 0.5)
 
 /// Seconds since 1970 a minute from now: when a bot replies after a chat is closed.
 private var afterTheClose: Int {

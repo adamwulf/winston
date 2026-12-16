@@ -33,12 +33,14 @@ final class Harness {
     ///     default, as on the Mac.
     ///   - shareOutbox: the folder standing in for the App Group's, where the iOS share extension
     ///     saves files for Winston. None by default, as on the Mac.
+    ///   - now: the time the model closes chats at. The real time by default.
     init(
         fake: FakeTDLib = FakeTDLib(),
         settings: [String: Any] = [:],
         soundCues: Bool = false,
         openedFileInboxes: [URL] = [],
-        shareOutbox: ShareOutbox? = nil
+        shareOutbox: ShareOutbox? = nil,
+        now: @escaping @MainActor () -> Date = { .now }
     ) {
         self.fake = fake
         for (key, value) in settings {
@@ -50,7 +52,8 @@ final class Harness {
             defaults: testDefaults.defaults,
             pronunciationSuggester: suggester,
             openedFileInboxes: openedFileInboxes,
-            shareOutbox: shareOutbox
+            shareOutbox: shareOutbox,
+            now: now
         )
     }
 
@@ -81,7 +84,12 @@ final class Harness {
     /// - Parameters:
     ///   - settings: values already in the user defaults when the model starts up.
     ///   - soundCues: whether the voice loop plays its sound cues.
-    static func withTwoBots(settings: [String: Any] = [:], soundCues: Bool = false) -> Harness {
+    ///   - now: the time the model closes chats at. The real time by default.
+    static func withTwoBots(
+        settings: [String: Any] = [:],
+        soundCues: Bool = false,
+        now: @escaping @MainActor () -> Date = { .now }
+    ) -> Harness {
         let fake = FakeTDLib()
         fake.addBotChat(id: 2, title: "Laptop", username: "laptop_bot")
         fake.addBotChat(id: 1, title: "Home", username: "home_bot")
@@ -90,7 +98,7 @@ final class Harness {
             textMessage(id: 11, chatID: 1, "Two jobs are queued."),
             textMessage(id: 20, chatID: 2, "The coordinator is offline."),
         ])
-        return Harness(fake: fake, settings: settings, soundCues: soundCues)
+        return Harness(fake: fake, settings: settings, soundCues: soundCues, now: now)
     }
 
     /// Starts the model and waits until it is logged in with its chats and their history loaded.
