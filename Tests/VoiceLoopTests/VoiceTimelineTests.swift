@@ -497,4 +497,40 @@ private struct TimelineBed {
         // Timed from when the player stopped, before the late line was written.
         #expect(recorder.metadata(of: "speech stopped").first?["stopMs"] == "5")
     }
+
+    @Test func aPressSaysHowLongItTookToReachTheLoopAndWhereTheHoldBegins() {
+        let bed = TimelineBed()
+        bed.feedAnalyzer(900)
+        // Touched at 1000 ms; the loop hears of it at 1012 ms.
+        bed.clock.set(1012)
+        bed.timeline.talkStarted(pressedAt: bed.clock.at(1000), holdStart: bed.clock.at(1000))
+        // Without echo cancellation the hold begins once the start cue has played.
+        bed.clock.set(3008)
+        bed.timeline.talkStarted(pressedAt: bed.clock.at(3000), holdStart: bed.clock.at(3478))
+        // VoiceOver's activation has no touch: the hold begins when it reaches the loop.
+        bed.clock.set(5000)
+        bed.timeline.talkStarted(pressedAt: nil, holdStart: bed.clock.at(5000))
+
+        #expect(bed.recorder.metadata(of: "talk started") == [
+            ["tMs": "1012", "session": "7", "audioMs": "900", "pressDelayMs": "12", "holdDelayMs": "0"],
+            ["tMs": "3008", "session": "7", "audioMs": "900", "pressDelayMs": "8", "holdDelayMs": "478"],
+            ["tMs": "5000", "session": "7", "audioMs": "900", "holdDelayMs": "0"],
+        ])
+    }
+
+    @Test func aHoldsAudioSaysWhenItBeganAndHowLongAfterTheHoldWasMeantTo() {
+        let bed = TimelineBed()
+        bed.clock.set(1200)
+        // The tap had already muted the buffer the press fell in: the hold's audio begins with
+        // the next one, captured 40 ms after the press, at 1.04 s on the analyzer's timeline.
+        bed.timeline.holdAudioStarted(MicrophoneGate.HoldStart(
+            requested: bed.clock.at(1000),
+            captured: bed.clock.at(1040),
+            audioTime: CMTime(value: 1040 * 16, timescale: 16_000)
+        ))
+
+        #expect(bed.recorder.metadata(of: "hold audio started") == [
+            ["tMs": "1040", "session": "7", "audioMs": "1040", "lateMs": "40"],
+        ])
+    }
 }

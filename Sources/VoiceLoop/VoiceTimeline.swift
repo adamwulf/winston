@@ -464,10 +464,27 @@ final class VoiceTimeline {
     }
 
     /// The push-to-talk button was pressed. `audioMs` is how far the fed audio had got, which
-    /// lags the press by a buffer or more.
-    func talkStarted() {
+    /// lags the press by a buffer or more. `pressedAt` is when the finger landed, in host time,
+    /// and nil for a press with no touch (VoiceOver's activation): `pressDelayMs` says how long
+    /// the press took to reach the loop. `holdStart` is when the hold begins: `holdDelayMs` after
+    /// the touch (after now without one), 0 unless the start cue must play first.
+    func talkStarted(pressedAt: UInt64?, holdStart: UInt64) {
         writeRecorded()
-        logger.info("talk started", metadata(at: now(), audio: fedAudio.time, [:]))
+        let time = now()
+        var extra: [String: CustomStringConvertible] = [
+            "holdDelayMs": TimelineClock.milliseconds(from: pressedAt ?? time, to: holdStart),
+        ]
+        extra["pressDelayMs"] = pressedAt.map { TimelineClock.milliseconds(from: $0, to: time) }
+        logger.info("talk started", metadata(at: time, audio: fedAudio.time, extra))
+    }
+
+    /// The microphone tap kept the first frame of a hold. Dated when that frame was captured;
+    /// `lateMs` is how long after the hold was to begin, which is more than 0 when the tap had
+    /// already muted the start of the hold before the press reached it.
+    func holdAudioStarted(_ start: MicrophoneGate.HoldStart) {
+        logger.info("hold audio started", metadata(at: start.captured, audio: start.audioTime, [
+            "lateMs": TimelineClock.milliseconds(from: start.requested, to: start.captured),
+        ]))
     }
 
     /// The push-to-talk button was released.

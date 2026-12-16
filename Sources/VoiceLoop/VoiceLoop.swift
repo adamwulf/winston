@@ -731,7 +731,7 @@ public final class VoiceLoop {
             transcript.open()
             pauseDetector.reset()
         }
-        pipeline?.timeline.talkStarted()
+        pipeline?.timeline.talkStarted(pressedAt: nil, holdStart: start)
         updateListeningState()
     }
 
@@ -1150,6 +1150,9 @@ public final class VoiceLoop {
     private func checkForPause() {
         // What the audio and synthesizer threads recorded, written here on the main actor.
         pipeline?.timeline.writeRecorded()
+        if let holdStart = microphoneGate.takeHoldStart() {
+            pipeline?.timeline.holdAudioStarted(holdStart)
+        }
         pauseDetector.pauseThreshold = pauseThreshold
         if pipeline?.voiceActivity.takeHeardVoice() == true {
             pauseDetector.heardVoice(at: .now)
