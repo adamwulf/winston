@@ -65,6 +65,8 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
         /// Chats TDLib still knows but has taken out of the main chat list, which `getChats`
         /// leaves out.
         var chatsOffTheList: Set<Int64> = []
+        /// Chats in the Archive chat list, which stay out of the main list when a message comes.
+        var archivedChats: Set<Int64> = []
         var users: [Int64: User] = [:]
         /// Each chat's messages, in the order they were added.
         var messages: [Int64: [Message]] = [:]
@@ -202,6 +204,12 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
                 state.chatsOffTheList.remove(message.chatId)
             }
         }
+    }
+
+    /// Moves a chat to the Archive chat list, out of the main list, where it stays when a message
+    /// comes, as a muted chat does.
+    package func archive(_ chatID: Int64) {
+        withState { _ = $0.archivedChats.insert(chatID) }
     }
 
     /// Deletes every message in a chat, as auto-delete does once the last one expires, and tells
@@ -512,7 +520,9 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
 
     package func getChats(chatList: ChatList?, limit: Int?) async throws -> Chats {
         try await begin(.getChats(limit: limit), .getChats)
-        let ids = withState { state in state.chats.map(\.id).filter { !state.chatsOffTheList.contains($0) } }
+        let ids = withState { state in
+            state.chats.map(\.id).filter { !state.chatsOffTheList.contains($0) && !state.archivedChats.contains($0) }
+        }
         return Chats(chatIds: ids, totalCount: ids.count)
     }
 

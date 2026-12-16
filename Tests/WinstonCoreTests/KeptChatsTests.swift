@@ -100,6 +100,37 @@ struct KeptChatsTests {
         #expect(again.chats == [home, laptop])
     }
 
+    @Test func aShownChatStaysWhenTDLibCannotLookItUpOnAReload() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.fake.deleteAllMessages(in: 2)
+        // TDLib answers for Home, in the main list, then fails Laptop's lookup.
+        harness.fake.fail(.getChat, code: 500, message: "Request aborted", afterSucceeding: 1)
+
+        // As when a notification names a bot the chats loaded without.
+        await model.loadChats()
+
+        #expect(model.chats == [home, laptop])
+    }
+
+    @Test func aMessageDeletedWhileItsHistoryLoadsStaysDeleted() async throws {
+        let harness = Harness.withTwoBots()
+        harness.fake.hold(.chatHistoryReply)
+        let model = harness.model
+        model.start()
+        // TDLib has read Home's history, and its answer is on the way.
+        #expect(await eventually { harness.fake.isWaiting(on: .chatHistoryReply) })
+
+        harness.fake.deleteAllMessages(in: 1)
+        try await settle()
+        harness.fake.release(.chatHistoryReply)
+
+        #expect(await eventually { model.messages[ChatID(2)] != nil })
+        #expect(model.messages[ChatID(1)] == [])
+        #expect(model.chats == [home, laptop])
+    }
+
     @Test func loggingOutForgetsTheKeptAndClosedChats() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
@@ -228,6 +259,56 @@ struct ClosedChatsTests {
         })
         // The chat Adam is in stays chosen.
         #expect(model.selectedChatID == ChatID(2))
+    }
+
+    @Test func aBotReplyInTheSameSecondAsTheCloseBringsTheChatBack() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        model.closeChat(ChatID(1))
+
+        // Telegram dates messages to the second.
+        harness.fake.receive(textMessage(id: 12, chatID: 1, date: Int(Date.now.timeIntervalSince1970), "Done."))
+
+        #expect(await eventually { model.chats == [home, laptop] })
+    }
+
+    @Test func aReplyFollowedByManyOfAdamsMessagesStillBringsTheChatBackAtLaunch() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        harness.model.closeChat(ChatID(1))
+        // While Winston isn't running, the bot replies, then Adam sends a dozen photos from another app.
+        let later = afterTheClose
+        harness.fake.addHistory(
+            [textMessage(id: 12, chatID: 1, date: later, "Send me the photos.")]
+                + (13...24).map { textMessage(id: $0, chatID: 1, isOutgoing: true, date: later, "Photo") }
+        )
+
+        let relaunched = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: relaunched))
+
+        #expect(relaunched.chats == [home, laptop])
+    }
+
+    @Test func aReplyWhileTheChatsLoadReopensAChatTelegramDoesNotList() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        model.closeChat(ChatID(1))
+        // Home is archived in Telegram, and Laptop's messages expire, so a load looks Laptop up by ID.
+        harness.fake.archive(1)
+        harness.fake.deleteAllMessages(in: 2)
+        harness.fake.hold(.getChat)
+        let load = Task { await model.loadChats() }
+        #expect(await eventually { harness.fake.isWaiting(on: .getChat) })
+
+        // Home's bot replies while the load looks Laptop up.
+        harness.fake.receive(textMessage(id: 12, chatID: 1, date: afterTheClose, "Both jobs are done."))
+        try await settle()
+        harness.fake.release(.getChat)
+        await load.value
+
+        #expect(await eventually { model.chats == [home, laptop] })
     }
 
     @Test func aReopenedChatStaysEvenIfItsReplyExpiresBeforeTheChatsLoad() async throws {

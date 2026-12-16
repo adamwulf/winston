@@ -42,8 +42,9 @@ empty chat says No Messages, and deleted messages leave the chat as they go.
 
 Only Adam closes a chat: a long press on the picker (a right-click on the Mac)
 lists Close for each chat, then asks to confirm. Telegram's chat is left as it
-is. A closed chat comes back when its bot sends a new message, or when its
-alert is tapped. Logging out forgets which chats were kept and closed.
+is. A closed chat comes back when Winston sees a new message from its bot
+(not one that expired before Winston ran again), or when its alert is tapped.
+Logging out forgets which chats were kept and closed.
 
 ## iOS push notifications
 
