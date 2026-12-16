@@ -59,11 +59,11 @@ struct KeptChatsTests {
         #expect(await eventually { harness.model.messages[ChatID(2)] == [] })
     }
 
-    @Test func aShownChatTelegramNoLongerHasIsLeftOutWithoutAnError() async throws {
+    @Test func aShownChatTDLibNoLongerKnowsIsLeftOutWithoutAnError() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
 
-        // Another account, which has Home but not Laptop.
+        // TDLib's data for the account has Home but no longer Laptop, which it answers "Chat not found" for.
         let fake = FakeTDLib()
         fake.addBotChat(id: 1, title: "Home", username: "home_bot")
         let other = Harness(fake: fake)
@@ -73,6 +73,31 @@ struct KeptChatsTests {
         #expect(relaunched.chats == [home])
         #expect(relaunched.chatsError == nil)
         #expect(relaunched.errorMessage == nil)
+        // It is no longer saved, so TDLib isn't asked again.
+        fake.addBotChat(id: 2, title: "Laptop", username: "laptop_bot")
+        fake.deleteAllMessages(in: 2)
+        let again = AppModel(link: fake.makeLink(), voiceLoop: other.bed.makeLoop(), defaults: harness.defaults)
+        #expect(await other.startAndLoadChats(of: again))
+        #expect(again.chats == [home])
+    }
+
+    @Test func aShownChatTDLibCouldNotLookUpStaysSavedForTheNextLaunch() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        harness.fake.deleteAllMessages(in: 2)
+        // TDLib answers for Home, in the main list, then fails Laptop's lookup, as when it closes
+        // as the app quits.
+        harness.fake.fail(.getChat, code: 500, message: "Request aborted", afterSucceeding: 1)
+
+        let relaunched = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: relaunched))
+        #expect(relaunched.chats == [home])
+        #expect(relaunched.errorMessage == nil)
+
+        harness.fake.succeed(.getChat)
+        let again = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: again))
+        #expect(again.chats == [home, laptop])
     }
 
     @Test func aMessageInAChatThatWasNeverShownDoesNotAddIt() async throws {
@@ -177,23 +202,39 @@ struct ClosedChatsTests {
         let model = harness.model
         model.closeChat(ChatID(1))
 
-        harness.fake.receive(textMessage(id: 12, chatID: 1, "Both jobs are done."))
+        harness.fake.receive(textMessage(id: 12, chatID: 1, date: afterTheClose, "Both jobs are done."))
 
         #expect(await eventually {
             model.chats == [home, laptop] && model.messages[ChatID(1)]?.last?.text == "Both jobs are done."
         })
         // The chat Adam is in stays chosen.
         #expect(model.selectedChatID == ChatID(2))
+    }
+
+    @Test func aReopenedChatStaysEvenIfItsReplyExpiresBeforeTheChatsLoad() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        model.closeChat(ChatID(1))
+        // The load the reply starts fails, and the reply expires before the next launch.
+        harness.fake.fail(.getChats, code: 500, message: "Internal Server Error")
+        harness.fake.receive(textMessage(id: 12, chatID: 1, date: afterTheClose, "Both jobs are done."))
+        #expect(await eventually { model.chatsError == "Internal Server Error" })
+        harness.fake.succeed(.getChats)
+        harness.fake.deleteAllMessages(in: 1)
+
         let relaunched = harness.relaunchedModelOnTheSameAccount()
         #expect(await harness.startAndLoadChats(of: relaunched))
+
         #expect(relaunched.chats == [home, laptop])
+        #expect(relaunched.messages[ChatID(1)] == [])
     }
 
     @Test func aClosedChatWhoseBotWroteWhileWinstonWasNotRunningComesBackAtLaunch() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
         harness.model.closeChat(ChatID(1))
-        harness.fake.addHistory([textMessage(id: 12, chatID: 1, "Both jobs are done.")])
+        harness.fake.addHistory([textMessage(id: 12, chatID: 1, date: afterTheClose, "Both jobs are done.")])
 
         let relaunched = harness.relaunchedModelOnTheSameAccount()
         #expect(await harness.startAndLoadChats(of: relaunched))
@@ -201,4 +242,60 @@ struct ClosedChatsTests {
         #expect(relaunched.chats == [home, laptop])
         #expect(relaunched.messages[ChatID(1)]?.last?.text == "Both jobs are done.")
     }
+
+    @Test func adamsOwnNewMessageDoesNotBringAClosedChatBack() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        model.closeChat(ChatID(1))
+
+        // Sent from another Telegram app.
+        harness.fake.receive(textMessage(id: 12, chatID: 1, isOutgoing: true, date: afterTheClose, "Are both done?"))
+        try await settle()
+
+        #expect(model.chats == [laptop])
+        let relaunched = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: relaunched))
+        #expect(relaunched.chats == [laptop])
+    }
+
+    @Test func aChatClosedWhileItsHistoryLoadsGetsNoMessagesAndStaysClosed() async throws {
+        let harness = Harness.withTwoBots()
+        harness.fake.hold(.getChatHistory)
+        let model = harness.model
+        model.start()
+        #expect(await eventually { model.chatsLoaded && harness.fake.isWaiting(on: .getChatHistory) })
+
+        // Before any of Home's history has loaded.
+        model.closeChat(ChatID(1))
+        harness.fake.release(.getChatHistory)
+
+        #expect(await eventually { model.messages[ChatID(2)] != nil })
+        #expect(model.chats == [laptop])
+        #expect(model.messages[ChatID(1)] == nil)
+        // Its messages from before the close don't bring it back.
+        let relaunched = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: relaunched))
+        #expect(relaunched.chats == [laptop])
+    }
+
+    @Test func aChatClosedWhileItsHistoryLoadsShowsNoErrorWhenTheHistoryFails() async throws {
+        let harness = Harness.withTwoBots()
+        harness.fake.failHistory(of: 1, code: 400, message: "CHAT_ACCESS_DENIED")
+        harness.fake.hold(.getChatHistory)
+        let model = harness.model
+        model.start()
+        #expect(await eventually { model.chatsLoaded && harness.fake.isWaiting(on: .getChatHistory) })
+
+        model.closeChat(ChatID(1))
+        harness.fake.release(.getChatHistory)
+
+        #expect(await eventually { model.messages[ChatID(2)] != nil })
+        #expect(model.errorMessage == nil)
+    }
+}
+
+/// Seconds since 1970 a minute from now: when a bot replies after a chat is closed.
+private var afterTheClose: Int {
+    Int(Date.now.timeIntervalSince1970) + 60
 }
