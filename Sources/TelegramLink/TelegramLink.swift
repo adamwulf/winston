@@ -406,6 +406,13 @@ public actor TelegramLink {
                 message: MessageID(update.oldMessageId),
                 error: update.error.message
             ))
+        case .updateDeleteMessages(let update):
+            // From the cache only, the messages are still there.
+            guard !update.fromCache else { break }
+            eventContinuation.yield(.messagesDeleted(
+                chat: ChatID(update.chatId),
+                messages: update.messageIds.map(MessageID.init)
+            ))
         default:
             break
         }

@@ -1160,6 +1160,16 @@ public final class AppModel {
         case .sendFailed(let chat, let id, let error):
             updateMessage(id, in: chat) { $0.sendState = .failed(error) }
             settleUpload(of: PendingMessage(chat: chat, id: id), .failed(error))
+        case .messagesDeleted(let chat, let ids):
+            // Auto-delete removes each message as it expires. The chat stays, with "No Messages"
+            // once the last one goes.
+            guard var shown = messages[chat] else { return }
+            let deleted = Set(ids)
+            let before = shown.count
+            shown.removeAll { deleted.contains($0.id) }
+            guard shown.count != before else { return }
+            messages[chat] = shown
+            Self.log.info("messages deleted", ["chatID": chat, "count": before - shown.count, "left": shown.count])
         }
     }
 

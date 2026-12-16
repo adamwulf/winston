@@ -112,6 +112,21 @@ struct UnhandledUpdateTests {
         }
         #expect(message.text == "Here you go.")
     }
+
+    @Test func messagesDroppedOnlyFromTheCacheAreNotReportedDeleted() async throws {
+        let session = Session()
+        try await session.startAndLogIn()
+
+        session.fake.send(.updateDeleteMessages(UpdateDeleteMessages(
+            chatId: 5, fromCache: true, isPermanent: false, messageIds: [10]
+        )))
+        // Messages that became inaccessible are gone for good too.
+        session.fake.send(.updateDeleteMessages(UpdateDeleteMessages(
+            chatId: 5, fromCache: false, isPermanent: false, messageIds: [11]
+        )))
+
+        #expect(await session.nextEvent() == .messagesDeleted(chat: ChatID(5), messages: [MessageID(11)]))
+    }
 }
 
 /// Reactions that other people added first.

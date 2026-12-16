@@ -31,6 +31,21 @@ struct KeptChatsTests {
         #expect(await eventually { relaunched.currentMessages.map(\.text) == ["Back online."] })
     }
 
+    @Test func aChatWhoseMessagesAreDeletedWhileItIsShownEmptiesAndStays() async throws {
+        let harness = Harness.withTwoBots(settings: ["selectedChatID": Int64(2)])
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        #expect(model.currentMessages.map(\.text) == ["The coordinator is offline."])
+
+        harness.fake.deleteAllMessages(in: 2)
+
+        #expect(await eventually { model.messages[ChatID(2)] == [] })
+        #expect(model.chats == [home, laptop])
+        #expect(model.selectedChatID == ChatID(2))
+        // Home's messages stay.
+        #expect(model.messages[ChatID(1)]?.count == 2)
+    }
+
     @Test func aChatWhoseMessagesWereAllDeletedStaysWhenTheChatsLoadAgain() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
@@ -41,6 +56,7 @@ struct KeptChatsTests {
 
         #expect(harness.model.chats == [home, laptop])
         #expect(harness.model.chatsError == nil)
+        #expect(await eventually { harness.model.messages[ChatID(2)] == [] })
     }
 
     @Test func aShownChatTelegramNoLongerHasIsLeftOutWithoutAnError() async throws {

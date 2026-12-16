@@ -648,6 +648,20 @@ struct UpdateTests {
         )))
     }
 
+    @Test func deletedMessagesArriveAsMessagesDeleted() async throws {
+        let session = Session()
+        session.fake.addHistory([
+            textMessage(id: 10, chatID: 5, "Two jobs are queued."),
+            textMessage(id: 11, chatID: 5, "Both are done."),
+        ])
+        try await session.startAndLogIn()
+
+        // Auto-delete removes the chat's last messages.
+        session.fake.deleteAllMessages(in: 5)
+
+        #expect(await session.nextEvent() == .messagesDeleted(chat: ChatID(5), messages: [MessageID(10), MessageID(11)]))
+    }
+
     @Test func updateTDLibKitCannotDecodeIsSkipped() async throws {
         let session = Session()
         try await session.startAndLogIn()

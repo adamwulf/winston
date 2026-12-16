@@ -204,15 +204,19 @@ package final class FakeTDLib: TDLibClientSource, TDLibRequests, @unchecked Send
         }
     }
 
-    /// Deletes every message in a chat, as auto-delete does once the last one expires. TDLib then
-    /// takes the chat out of the main chat list, since it has no last message, but still knows it:
-    /// `getChat` and `getUser` answer for it as before. The link isn't told: it doesn't act on
-    /// TDLib's deletion updates.
+    /// Deletes every message in a chat, as auto-delete does once the last one expires, and tells
+    /// the link. TDLib then takes the chat out of the main chat list, since it has no last message,
+    /// but still knows it: `getChat` and `getUser` answer for it as before.
     package func deleteAllMessages(in chatID: Int64) {
-        withState { state in
+        let deleted = withState { state in
+            let deleted = (state.messages[chatID] ?? []).map(\.id)
             state.messages[chatID] = nil
             state.chatsOffTheList.insert(chatID)
+            return deleted
         }
+        send(.updateDeleteMessages(UpdateDeleteMessages(
+            chatId: chatID, fromCache: false, isPermanent: true, messageIds: deleted
+        )))
     }
 
     /// The most messages one `getChatHistory` returns. TDLib often returns only a few.
