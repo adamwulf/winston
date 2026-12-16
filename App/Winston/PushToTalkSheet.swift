@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 import VoiceLoop
 import WinstonCore
 
@@ -7,11 +10,19 @@ import WinstonCore
 /// the top holds the button; the strip keeps Close and room to pull the sheet down. The bottom
 /// bar puts voice mode in push-to-talk while this shows (`AppModel.setPushToTalk(_:)`);
 /// `VoiceLoop` does the rest.
+///
+/// On iOS the hold is a UIKit recognizer that begins as the finger lands, and the hold starts
+/// from the touch's own timestamp (`VoiceLoop.beginTalking(pressedAt:)`). SwiftUI's
+/// `DragGesture(minimumDistance: 0)` reported a touch 85 to 101 ms after it landed (measured in
+/// the simulator, with and without a sheet), and the loop muted everything before it heard of
+/// the press, so the start of the first word was lost.
 struct PushToTalkSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    /// True from touch down to touch up, and back to false if the touch is cancelled.
+    #if os(macOS)
+    /// True from mouse down to mouse up, and back to false if the drag is cancelled.
     @GestureState private var isPressing = false
+    #endif
 
     /// The strip at the top that a hold doesn't cover, so a drag there still pulls the sheet
     /// down instead of talking.
@@ -28,7 +39,6 @@ struct PushToTalkSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 360, minHeight: 420)
-        #endif
         .onChange(of: isPressing) { _, isPressing in
             if isPressing {
                 model.voiceLoop.beginTalking()
@@ -36,6 +46,7 @@ struct PushToTalkSheet: View {
                 model.voiceLoop.endTalking()
             }
         }
+        #endif
     }
 
     /// Everything below the strip at the top: a hold anywhere in it holds the button.
@@ -53,12 +64,20 @@ struct PushToTalkSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
+        #if os(iOS)
+        .gesture(HoldGesture(isEnabled: canTalk) { touchedAt in
+            model.voiceLoop.beginTalking(pressedAt: touchedAt)
+        } released: {
+            model.voiceLoop.endTalking()
+        })
+        #else
         .gesture(
             DragGesture(minimumDistance: 0).updating($isPressing) { _, isPressing, _ in
                 isPressing = true
             },
             isEnabled: canTalk
         )
+        #endif
     }
 
     private var talkButton: some View {
@@ -121,3 +140,70 @@ struct PushToTalkSheet: View {
         if case .listening(let partial) = model.voiceLoop.state { partial.isEmpty } else { true }
     }
 }
+
+#if os(iOS)
+/// A hold on a view: `pressed` as the first finger lands, with that touch's timestamp (seconds of
+/// uptime, `UITouch.timestamp`), and `released` when it lifts or the system cancels it. Other
+/// fingers are ignored. Disabled during a hold, it cancels the hold, which releases it.
+private struct HoldGesture: UIGestureRecognizerRepresentable {
+    var isEnabled: Bool
+    var pressed: (_ touchedAt: TimeInterval) -> Void
+    var released: () -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> HoldRecognizer {
+        HoldRecognizer()
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: HoldRecognizer, context: Context) {
+        recognizer.isEnabled = isEnabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: HoldRecognizer, context: Context) {
+        switch recognizer.state {
+        case .began:
+            pressed(recognizer.touchedAt ?? CACurrentMediaTime())
+        case .ended, .cancelled:
+            released()
+        default:
+            break
+        }
+    }
+}
+
+/// Begins as the first finger lands, and ends when that finger lifts. Having begun, it keeps the
+/// sheet's own pull-down from taking the drag, as SwiftUI's `DragGesture` did.
+private final class HoldRecognizer: UIGestureRecognizer {
+    /// When the finger that began the hold landed, in seconds of uptime. Nil between holds.
+    private(set) var touchedAt: TimeInterval?
+    private var touch: UITouch?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if touch == nil, let first = touches.first {
+            touch = first
+            touchedAt = first.timestamp
+            state = .began
+        }
+        for other in touches where other !== touch {
+            ignore(other, for: event)
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch, touches.contains(touch) {
+            state = .ended
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch, touches.contains(touch) {
+            state = .cancelled
+        }
+    }
+
+    override func reset() {
+        super.reset()
+        touch = nil
+        touchedAt = nil
+    }
+}
+#endif
