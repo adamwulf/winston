@@ -69,6 +69,13 @@ final class Harness {
         AppModel(link: FakeTDLib().makeLink(), voiceLoop: bed.makeLoop(), defaults: defaults)
     }
 
+    /// Another model reading the same user defaults and logged in to the same Telegram account,
+    /// whose chats and messages TDLib kept, as after the app is relaunched. Start it with
+    /// `startAndLoadChats(of:)`.
+    func relaunchedModelOnTheSameAccount() -> AppModel {
+        AppModel(link: fake.makeLink(typingTimeout: .seconds(60)), voiceLoop: VoiceTestBed().makeLoop(), defaults: defaults)
+    }
+
     /// Two bot chats, Home (chat 1) and Laptop (chat 2), listed newest first as TDLib does,
     /// each with a little history.
     /// - Parameters:
@@ -88,8 +95,14 @@ final class Harness {
 
     /// Starts the model and waits until it is logged in with its chats and their history loaded.
     func startAndLoadChats() async -> Bool {
+        await startAndLoadChats(of: model)
+    }
+
+    /// Starts `model`, such as a relaunched one, and waits until it is logged in with its chats and
+    /// their history loaded.
+    func startAndLoadChats(of model: AppModel) async -> Bool {
         model.start()
-        return await eventually { [self] in
+        return await eventually {
             model.authState == .ready && model.chatsLoaded
                 && model.chats.allSatisfy { model.messages[$0.id] != nil }
         }

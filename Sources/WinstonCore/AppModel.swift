@@ -16,6 +16,8 @@ import AppKit
 /// UserDefaults keys for the settings AppModel persists.
 private enum StorageKey {
     static let selectedChatID = "selectedChatID"
+    /// The IDs of the bot chats shown, so each stays after Telegram stops listing it (see `keptChats`).
+    static let shownChatIDs = "shownChatIDs"
     static let pauseThreshold = "pauseThreshold"
     static let voiceIdentifier = "voiceIdentifier"
     static let kokoroModelVariant = "kokoroModelVariant"
@@ -909,13 +911,17 @@ public final class AppModel {
         }
         chatsError = nil
         do {
-            // botChats() lists every bot chat by recency. Drop @BotFather and sort by title so the picker is stable.
-            let loadedChats = try await link.botChats()
+            // botChats() lists every bot chat in Telegram's main chat list by recency. Drop @BotFather.
+            let listedChats = try await link.botChats()
                 .filter { $0.username?.lowercased() != "botfather" }
+            let keptChats = await keptChats(missingFrom: listedChats, link: link)
+            // Sort by title so the picker is stable.
+            let loadedChats = (listedChats + keptChats)
                 .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             guard generation == sessionGeneration else { return }
-            Self.log.info("bot chats loaded", ["count": loadedChats.count])
+            Self.log.info("bot chats loaded", ["count": loadedChats.count, "kept": keptChats.count])
             chats = loadedChats
+            defaults.set(chats.map(\.id.rawValue), forKey: StorageKey.shownChatIDs)
             chatsLoaded = true
             if currentChat == nil {
                 selectedChatID = chats.first?.id
@@ -963,6 +969,29 @@ public final class AppModel {
                 errorMessage = "Couldn't load the history for \(chat.title): \(userMessage(for: error))"
             }
         }
+    }
+
+    /// The bot chats shown before, as saved, that `listed`, Telegram's main chat list, leaves out.
+    /// Telegram takes a chat off its lists once it has no messages, as when auto-delete has removed
+    /// them all, but the chat is still there, and its bot's next message comes to it, so Winston
+    /// keeps showing it. One TDLib can't find, or that is no longer a bot chat, is left out, and so
+    /// no longer saved.
+    private func keptChats(missingFrom listed: [BotChat], link: TelegramLink) async -> [BotChat] {
+        let listedIDs = Set(listed.map(\.id))
+        let shownIDs = (defaults.array(forKey: StorageKey.shownChatIDs) as? [Int64] ?? []).map(ChatID.init)
+        var kept: [BotChat] = []
+        for id in shownIDs where !listedIDs.contains(id) {
+            do {
+                if let chat = try await link.botChat(id) {
+                    kept.append(chat)
+                } else {
+                    Self.log.notice("shown chat left out: no longer a bot chat", ["chatID": id])
+                }
+            } catch {
+                Self.log.notice("shown chat left out: TDLib couldn't find it", error.logContext(["chatID": id.description]))
+            }
+        }
+        return kept
     }
 
     private func isBotChat(_ chat: ChatID) -> Bool {
