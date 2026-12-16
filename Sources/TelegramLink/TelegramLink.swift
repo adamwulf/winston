@@ -154,15 +154,26 @@ public actor TelegramLink {
             let chats = try await client.getChats(chatList: .chatListMain, limit: Self.chatListLimit)
             var bots: [BotChat] = []
             for chatID in chats.chatIds {
-                let chat = try await client.getChat(chatId: chatID)
-                guard case .chatTypePrivate(let info) = chat.type else { continue }
-                let user = try await client.getUser(userId: info.userId)
-                if let bot = Mapping.botChat(chat: chat, user: user) {
+                if let bot = try await Self.botChat(chatID, client: client) {
                     bots.append(bot)
                 }
             }
             return bots
         }
+    }
+
+    /// The private chat with a bot that `chat` names, whether or not it is in the main chat list:
+    /// TDLib takes a chat out of its chat lists once it has no messages, as when auto-delete has
+    /// removed them all, but still knows it. Nil when the chat isn't a private chat with a bot.
+    public func botChat(_ chat: ChatID) async throws -> BotChat? {
+        try await perform { try await Self.botChat(chat.rawValue, client: $0) }
+    }
+
+    private static func botChat(_ chatID: Int64, client: any TDLibRequests) async throws -> BotChat? {
+        let chat = try await client.getChat(chatId: chatID)
+        guard case .chatTypePrivate(let info) = chat.type else { return nil }
+        let user = try await client.getUser(userId: info.userId)
+        return Mapping.botChat(chat: chat, user: user)
     }
 
     /// The most recent messages in a chat, oldest first.

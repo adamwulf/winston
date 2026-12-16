@@ -42,6 +42,22 @@ struct ChatListFilterTests {
             .getUser(5),
         ])
     }
+
+    @Test func botChatIsNilForAChatThatIsNotAPrivateChatWithABot() async throws {
+        let session = Session()
+        session.fake.add(
+            chat: chat(id: 6, title: "Sam", type: .chatTypePrivate(ChatTypePrivate(userId: 6))),
+            user: user(id: 6, type: .userTypeRegular, username: "sam")
+        )
+        session.fake.add(chat: chat(id: 7, title: "Family", type: .chatTypeBasicGroup(ChatTypeBasicGroup(basicGroupId: 70))))
+        try await session.startAndLogIn()
+        let loginRequests = session.fake.requests.count
+
+        #expect(try await session.link.botChat(ChatID(6)) == nil)
+        #expect(try await session.link.botChat(ChatID(7)) == nil)
+
+        #expect(Array(session.fake.requests.dropFirst(loginRequests)) == [.getChat(6), .getUser(6), .getChat(7)])
+    }
 }
 
 /// Login states and updates the app doesn't act on.
