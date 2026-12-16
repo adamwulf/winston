@@ -107,7 +107,7 @@ struct OpenedFileSheet: View {
                 ContentUnavailableView(
                     "No Agents",
                     systemImage: "bubble.left.and.bubble.right",
-                    description: Text("Start a chat with your bots in Telegram, then open the file in Winston again.")
+                    description: Text("Start a chat with your bots in Telegram, then open the file in Winston again. A chat you closed comes back when its bot sends a new message.")
                 )
             }
         } else {

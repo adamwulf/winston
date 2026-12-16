@@ -58,6 +58,7 @@ struct ChatScreen: View {
         .onDisappear {
             presentations.isShowingSettings = false
             presentations.isShowingAlert = false
+            presentations.isConfirmingClose = false
         }
         .safeAreaInset(edge: .top) {
             if let error = model.notificationErrorMessage {
@@ -124,7 +125,7 @@ struct ChatScreen: View {
             ContentUnavailableView {
                 Label("No Bot Chats", systemImage: "bubble.left.and.bubble.right")
             } description: {
-                Text("Start a chat with your bots in Telegram, then reload.")
+                Text("Start a chat with your bots in Telegram, then reload. A chat you closed comes back when its bot sends a new message.")
             } actions: {
                 Button("Reload") {
                     Task { await model.loadChats() }
@@ -209,6 +210,10 @@ struct ChatScreen: View {
         }
         .onChange(of: model.openedFileCount) {
             chatToClose = nil
+        }
+        // So the agent sheet and Siri's voice mode wait for it, as for the other presentations.
+        .onChange(of: chatToClose != nil, initial: true) { _, isConfirming in
+            presentations.isConfirmingClose = isConfirming
         }
     }
 

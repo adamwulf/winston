@@ -13,6 +13,8 @@ final class Presentations {
     var isShowingAlert = false
     var isShowingPicker = false
     var isShowingPushToTalk = false
+    /// The confirmation before a chat is closed.
+    var isConfirmingClose = false
     #if os(iOS)
     // Read by the shortcut again after an audio handoff, when the scene may have changed.
     weak var voiceModeAnchor: UIView?
@@ -28,7 +30,8 @@ final class Presentations {
     private var pendingPreview: UUID?
 
     var isShowingAny: Bool {
-        isShowingSettings || isShowingAlert || isShowingPicker || isShowingPushToTalk || previewURL != nil
+        isShowingSettings || isShowingAlert || isShowingPicker || isShowingPushToTalk || isConfirmingClose
+            || previewURL != nil
     }
 
     /// Asks for a preview of a document still to download, in place of any asked for before.

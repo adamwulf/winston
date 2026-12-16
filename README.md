@@ -32,6 +32,19 @@ Copy `App/Config/Secrets.example.xcconfig` to `App/Config/Secrets.xcconfig`
 (gitignored) and fill in `TG_API_ID` / `TG_API_HASH` from
 <https://my.telegram.org> → API development tools.
 
+## Chats
+
+The picker at the top lists Adam's private chats with bots (not @BotFather).
+A chat stays once shown, across launches, even after every message in it is
+deleted, as auto-delete does: TDLib then leaves it out of the main chat list,
+so Winston saves the IDs of the chats it shows and looks those up by ID. An
+empty chat says No Messages, and deleted messages leave the chat as they go.
+
+Only Adam closes a chat: a long press on the picker (a right-click on the Mac)
+lists Close for each chat, then asks to confirm. Telegram's chat is left as it
+is. A closed chat comes back when its bot sends a new message, or when its
+alert is tapped. Logging out forgets which chats were kept and closed.
+
 ## iOS push notifications
 
 Settings → Notifications → Enable Notifications asks for permission. Winston requests
@@ -42,7 +55,7 @@ No Winston server is needed: Telegram sends ordinary APNs alerts directly to App
 
 Alerts follow the account's Telegram notification settings, including non-bot chats.
 Winston does not change those cloud settings. Tapping a private bot alert selects its
-chat after login and chat loading; other alerts open the app without navigating to a
+chat after login and chat loading, opening it again if it was [closed](#chats); other alerts open the app without navigating to a
 group or secret chat. If Telegram includes the receiving account ID, Winston checks it
 before opening the chat. Single-account payloads can omit that ID.[^2]
 The current chat does not show a duplicate foreground banner. Push does not start
