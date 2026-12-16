@@ -116,17 +116,19 @@ struct KeptChatsTests {
 
     @Test func aMessageDeletedWhileItsHistoryLoadsStaysDeleted() async throws {
         let harness = Harness.withTwoBots()
-        harness.fake.hold(.chatHistoryReply)
+        #expect(await harness.startAndLoadChats())
         let model = harness.model
-        model.start()
-        // TDLib has read Home's history, and its answer is on the way.
+        // The chats load again, and TDLib has read Home's history, its answer on the way.
+        harness.fake.hold(.chatHistoryReply)
+        let load = Task { await model.loadChats() }
         #expect(await eventually { harness.fake.isWaiting(on: .chatHistoryReply) })
 
         harness.fake.deleteAllMessages(in: 1)
-        try await settle()
+        // The deletion reaches the model before the history does.
+        #expect(await eventually { model.messages[ChatID(1)] == [] })
         harness.fake.release(.chatHistoryReply)
+        await load.value
 
-        #expect(await eventually { model.messages[ChatID(2)] != nil })
         #expect(model.messages[ChatID(1)] == [])
         #expect(model.chats == [home, laptop])
     }
@@ -273,6 +275,21 @@ struct ClosedChatsTests {
         #expect(await eventually { model.chats == [home, laptop] })
     }
 
+    @Test func aReplyShownInTheSecondOfTheCloseDoesNotBringTheChatBack() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.fake.receive(textMessage(id: 12, chatID: 1, date: Int(Date.now.timeIntervalSince1970), "Done."))
+        #expect(await eventually { model.messages[ChatID(1)]?.last?.text == "Done." })
+
+        // Adam closes the chat with the reply already on screen, within the second.
+        model.closeChat(ChatID(1))
+
+        let relaunched = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: relaunched))
+        #expect(relaunched.chats == [laptop])
+    }
+
     @Test func aReplyFollowedByManyOfAdamsMessagesStillBringsTheChatBackAtLaunch() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
@@ -302,9 +319,11 @@ struct ClosedChatsTests {
         let load = Task { await model.loadChats() }
         #expect(await eventually { harness.fake.isWaiting(on: .getChat) })
 
-        // Home's bot replies while the load looks Laptop up.
+        // Home's bot replies while the load looks Laptop up, and the reopening is saved.
         harness.fake.receive(textMessage(id: 12, chatID: 1, date: afterTheClose, "Both jobs are done."))
-        try await settle()
+        #expect(await eventually {
+            (harness.defaults.array(forKey: "shownChatIDs") as? [Int64])?.contains(1) == true
+        })
         harness.fake.release(.getChat)
         await load.value
 

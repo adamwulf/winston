@@ -18,8 +18,7 @@ private enum StorageKey {
     static let selectedChatID = "selectedChatID"
     /// The IDs of the bot chats shown, so each stays after Telegram stops listing it (see `keptChats`).
     static let shownChatIDs = "shownChatIDs"
-    /// The bot chats Adam closed, as chat ID strings to when each was closed, in seconds since 1970
-    /// (see `closedChats`).
+    /// The bot chats Adam closed, as JSON: chat ID strings to `ClosedChat`s (see `closedChats`).
     static let closedChats = "closedChats"
     static let pauseThreshold = "pauseThreshold"
     static let voiceIdentifier = "voiceIdentifier"
@@ -32,6 +31,15 @@ private enum StorageKey {
     static let pronunciationsFirstLaunch = "pronunciationsFirstLaunch"
     /// Set once a merge brought in another device's pronunciations, deduplicated by word.
     static let pronunciationsMergedFromICloud = "pronunciationsMergedFromICloud"
+}
+
+/// A bot chat Adam closed (see `AppModel.closeChat(_:)`).
+private struct ClosedChat: Codable {
+    /// When it was closed, to the second, as Telegram dates messages.
+    var closedAt: Date
+    /// The newest of its bot's messages shown then, or 0: a reply in the second of the close counts
+    /// only if it is newer.
+    var newestReply: MessageID
 }
 
 /// Owns all app state: the Telegram session, the bot chats and their messages, and the voice loop.
@@ -57,15 +65,17 @@ public final class AppModel {
     }
     public private(set) var chatsLoaded = false
     public private(set) var chatsError: String?
-    /// The bot chats Adam closed (see `closeChat(_:)`), each with when it was closed. Telegram still
-    /// lists a closed chat while it has messages; Winston leaves it out until its bot writes again
-    /// (see `reopens(_:closedAt:)`). Persisted.
-    @ObservationIgnored private var closedChats: [ChatID: Date] {
+    /// The bot chats Adam closed (see `closeChat(_:)`). Telegram still lists a closed chat while it
+    /// has messages; Winston leaves it out until its bot writes again (see `reopens(_:closed:)`).
+    /// Persisted.
+    @ObservationIgnored private var closedChats: [ChatID: ClosedChat] {
         didSet {
-            let saved = Dictionary(uniqueKeysWithValues: closedChats.map {
-                ($0.key.description, $0.value.timeIntervalSince1970)
-            })
-            defaults.set(saved, forKey: StorageKey.closedChats)
+            let saved = Dictionary(uniqueKeysWithValues: closedChats.map { ($0.key.description, $0.value) })
+            do {
+                defaults.set(try JSONEncoder().encode(saved), forKey: StorageKey.closedChats)
+            } catch {
+                Self.log.error("saving closed chats failed", error.logContext())
+            }
         }
     }
     /// Each notification tap dismisses the iOS settings sheet, even for the same chat.
@@ -1066,15 +1076,18 @@ public final class AppModel {
         return (kept, forgottenIDs)
     }
 
-    /// Closes a bot chat: Winston stops showing it, now and after a relaunch, though Telegram still
-    /// lists it with its messages, until its bot sends a new message. Telegram's chat is left as it
-    /// is. If it was the chat shown, the first chat left is shown, and voice mode, which was talking
-    /// to it, ends.
+    /// Closes a bot chat: Winston stops showing it, now and after a relaunch, even while Telegram
+    /// still lists it, until its bot sends a new message or its alert is tapped. Telegram's chat is
+    /// left as it is. If it was the chat shown, the first chat left is shown, and voice mode, which
+    /// was talking to it, ends.
     public func closeChat(_ chat: ChatID) {
         guard isBotChat(chat) else { return }
-        // To the second, as Telegram dates messages, so a reply later in the same second counts.
-        closedChats[chat] = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down))
-        Self.log.notice("chat closed", ["chatID": chat])
+        let newestReply = messages[chat]?.filter { !$0.isOutgoing }.map(\.id).max() ?? MessageID(0)
+        closedChats[chat] = ClosedChat(
+            closedAt: Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down)),
+            newestReply: newestReply
+        )
+        Self.log.notice("chat closed", ["chatID": chat, "newestReplyID": newestReply])
         chats.removeAll { $0.id == chat }
         shownChatIDs.removeAll { $0 == chat }
         messages[chat] = nil
@@ -1084,11 +1097,12 @@ public final class AppModel {
         selectedChatID = chats.first?.id
     }
 
-    /// Whether `message` brings back a chat closed at `closedAt`: a message from its bot sent since,
-    /// or in the second of the close, since Telegram dates messages only to the second. Not one of
-    /// Adam's own, sent from Winston before the close or from another Telegram app.
-    private static func reopens(_ message: ChatMessage, closedAt: Date) -> Bool {
-        !message.isOutgoing && message.date >= closedAt
+    /// Whether `message` brings back a `closed` chat: a message from its bot sent after the close,
+    /// or in the same second (Telegram dates messages to the second) and newer than the ones shown
+    /// then. Not one of Adam's own, sent from Winston before the close or from another Telegram app.
+    private static func reopens(_ message: ChatMessage, closed: ClosedChat) -> Bool {
+        guard !message.isOutgoing else { return false }
+        return message.date > closed.closedAt || (message.date == closed.closedAt && message.id > closed.newestReply)
     }
 
     /// How many of a closed chat's newest messages a load looks through for a reply since the close:
@@ -1100,10 +1114,10 @@ public final class AppModel {
     private func closedChatsWithReplies(in listed: [BotChat], link: TelegramLink) async -> [ChatID] {
         var replied: [ChatID] = []
         for chat in listed {
-            guard let closedAt = closedChats[chat.id] else { continue }
+            guard let closed = closedChats[chat.id] else { continue }
             do {
                 let newest = try await link.history(in: chat.id, limit: Self.closedChatMessagesChecked)
-                if newest.contains(where: { Self.reopens($0, closedAt: closedAt) }) {
+                if newest.contains(where: { Self.reopens($0, closed: closed) }) {
                     replied.append(chat.id)
                 }
             } catch {
@@ -1136,10 +1150,17 @@ public final class AppModel {
     }
 
     /// The closed chats as `closedChats` saves them.
-    private static func savedClosedChats(in defaults: UserDefaults) -> [ChatID: Date] {
-        let saved = defaults.dictionary(forKey: StorageKey.closedChats) as? [String: Double] ?? [:]
-        return Dictionary(uniqueKeysWithValues: saved.compactMap { chat, closedAt in
-            Int64(chat).map { (ChatID($0), Date(timeIntervalSince1970: closedAt)) }
+    private static func savedClosedChats(in defaults: UserDefaults) -> [ChatID: ClosedChat] {
+        guard let data = defaults.data(forKey: StorageKey.closedChats) else { return [:] }
+        let saved: [String: ClosedChat]
+        do {
+            saved = try JSONDecoder().decode([String: ClosedChat].self, from: data)
+        } catch {
+            log.error("reading closed chats failed", error.logContext())
+            return [:]
+        }
+        return Dictionary(uniqueKeysWithValues: saved.compactMap { chat, closed in
+            Int64(chat).map { (ChatID($0), closed) }
         })
     }
 
@@ -1161,7 +1182,7 @@ public final class AppModel {
         switch event {
         case .newMessage(let message):
             guard isBotChat(message.chatID) else {
-                if let closedAt = closedChats[message.chatID], Self.reopens(message, closedAt: closedAt) {
+                if let closed = closedChats[message.chatID], Self.reopens(message, closed: closed) {
                     reopen(message.chatID, by: "reply")
                 } else {
                     logIgnoredMessage(message)

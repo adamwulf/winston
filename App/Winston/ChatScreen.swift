@@ -201,7 +201,7 @@ struct ChatScreen: View {
                 model.closeChat(chat.id)
             }
         } message: { chat in
-            Text("Winston stops showing this chat until \(chat.title) sends a new message. The chat stays in Telegram.")
+            Text("Winston stops showing this chat until \(chat.title) sends a new message or you open one of its notifications. The chat stays in Telegram.")
         }
         // As the settings sheet does: a notification tap or Siri brings a chat to the front, and a
         // file opened in Winston needs its agent sheet.

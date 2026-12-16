@@ -38,7 +38,10 @@ The picker at the top lists Adam's private chats with bots (not @BotFather).
 A chat stays once shown, across launches, even after every message in it is
 deleted, as auto-delete does: TDLib then leaves it out of the main chat list,
 so Winston saves the IDs of the chats it shows and looks those up by ID. An
-empty chat says No Messages, and deleted messages leave the chat as they go.
+empty chat says No Messages. A message leaves the chat when TDLib reports it
+deleted. TDLib doesn't report every auto-deletion: once it has unloaded an
+older message from memory, that message can stay on screen until the next
+launch.
 
 Only Adam closes a chat: a long press on the picker (a right-click on the Mac)
 lists Close for each chat, then asks to confirm. Telegram's chat is left as it
