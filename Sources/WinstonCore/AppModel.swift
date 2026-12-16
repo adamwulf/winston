@@ -18,6 +18,8 @@ private enum StorageKey {
     static let selectedChatID = "selectedChatID"
     /// The IDs of the bot chats shown, so each stays after Telegram stops listing it (see `keptChats`).
     static let shownChatIDs = "shownChatIDs"
+    /// The bot chats Adam closed, as chat ID strings to the newest message ID each had then (see `closedChats`).
+    static let closedChats = "closedChats"
     static let pauseThreshold = "pauseThreshold"
     static let voiceIdentifier = "voiceIdentifier"
     static let kokoroModelVariant = "kokoroModelVariant"
@@ -54,6 +56,15 @@ public final class AppModel {
     }
     public private(set) var chatsLoaded = false
     public private(set) var chatsError: String?
+    /// The bot chats Adam closed (see `closeChat(_:)`), each with its newest message then, or 0 if it
+    /// had none. Telegram still lists a closed chat while it has those messages; Winston leaves it out.
+    /// Persisted.
+    @ObservationIgnored private var closedChats: [ChatID: MessageID] {
+        didSet {
+            let saved = Dictionary(uniqueKeysWithValues: closedChats.map { ($0.key.description, $0.value.rawValue) })
+            defaults.set(saved, forKey: StorageKey.closedChats)
+        }
+    }
     /// Each notification tap dismisses the iOS settings sheet, even for the same chat.
     public private(set) var notificationOpenCount = 0
     private var voiceModeOpenCount = 0
@@ -298,6 +309,7 @@ public final class AppModel {
         openedFileFolder = URL.temporaryDirectory.appending(path: "OpenedFiles", directoryHint: .isDirectory)
         self.shareOutbox = shareOutbox
         selectedChatID = (defaults.object(forKey: StorageKey.selectedChatID) as? Int64).map(ChatID.init)
+        closedChats = Self.savedClosedChats(in: defaults)
         pauseThreshold = defaults.object(forKey: StorageKey.pauseThreshold) as? Double ?? 1.2
         voiceIdentifier = defaults.string(forKey: StorageKey.voiceIdentifier)
         kokoroModelVariant = Self.savedKokoroModelVariant(in: defaults)
@@ -915,10 +927,12 @@ public final class AppModel {
             let listedChats = try await link.botChats()
                 .filter { $0.username?.lowercased() != "botfather" }
             let keptChats = await keptChats(missingFrom: listedChats, link: link)
-            // Sort by title so the picker is stable.
-            let loadedChats = (listedChats + keptChats)
-                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             guard generation == sessionGeneration else { return }
+            // Leave out the chats Adam closed, one closed while this load ran included. Sort by title
+            // so the picker is stable.
+            let loadedChats = (listedChats + keptChats)
+                .filter { closedChats[$0.id] == nil }
+                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             Self.log.info("bot chats loaded", ["count": loadedChats.count, "kept": keptChats.count])
             chats = loadedChats
             defaults.set(chats.map(\.id.rawValue), forKey: StorageKey.shownChatIDs)
@@ -992,6 +1006,32 @@ public final class AppModel {
             }
         }
         return kept
+    }
+
+    /// Closes a bot chat: Winston stops showing it, now and after a relaunch, though Telegram still
+    /// lists it with its messages. Telegram's chat is left as it is. If it was the chat shown, the
+    /// first chat left is shown, and voice mode, which was talking to it, ends.
+    public func closeChat(_ chat: ChatID) {
+        guard isBotChat(chat) else { return }
+        // The newest message the chat had, not counting a pending one's temporary ID.
+        let newest = messages[chat]?.filter { $0.sendState == .sent }.map(\.id).max() ?? MessageID(0)
+        closedChats[chat] = newest
+        Self.log.notice("chat closed", ["chatID": chat, "newestMessageID": newest])
+        chats.removeAll { $0.id == chat }
+        defaults.set(chats.map(\.id.rawValue), forKey: StorageKey.shownChatIDs)
+        messages[chat] = nil
+        typingChats.remove(chat)
+        guard selectedChatID == chat else { return }
+        if isVoiceMode { leaveVoiceMode() }
+        selectedChatID = chats.first?.id
+    }
+
+    /// The closed chats as `closedChats` saves them.
+    private static func savedClosedChats(in defaults: UserDefaults) -> [ChatID: MessageID] {
+        let saved = defaults.dictionary(forKey: StorageKey.closedChats) as? [String: Int64] ?? [:]
+        return Dictionary(uniqueKeysWithValues: saved.compactMap { chat, message in
+            Int64(chat).map { (ChatID($0), MessageID(message)) }
+        })
     }
 
     private func isBotChat(_ chat: ChatID) -> Bool {

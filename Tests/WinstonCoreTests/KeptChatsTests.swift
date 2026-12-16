@@ -70,3 +70,88 @@ struct KeptChatsTests {
         #expect(model.chats == [home, laptop])
     }
 }
+
+/// Adam closes a bot chat, which Winston then leaves out.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct ClosedChatsTests {
+    private let home = BotChat(id: ChatID(1), title: "Home", username: "home_bot")
+    private let laptop = BotChat(id: ChatID(2), title: "Laptop", username: "laptop_bot")
+
+    @Test func closingAChatRemovesItChoosesAnotherAndItStaysClosedAfterARelaunch() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        #expect(model.selectedChatID == ChatID(1))
+
+        model.closeChat(ChatID(1))
+
+        #expect(model.chats == [laptop])
+        #expect(model.selectedChatID == ChatID(2))
+        #expect(model.currentChat == laptop)
+        #expect(model.messages[ChatID(1)] == nil)
+        // Telegram still lists Home, with its messages. Winston leaves it closed.
+        let relaunched = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: relaunched))
+        #expect(relaunched.chats == [laptop])
+        #expect(relaunched.selectedChatID == ChatID(2))
+    }
+
+    @Test func closingAChatThatIsNotShownKeepsTheChosenOne() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+
+        model.closeChat(ChatID(2))
+
+        #expect(model.chats == [home])
+        #expect(model.selectedChatID == ChatID(1))
+        #expect(model.currentMessages.map(\.text) == ["What's on the build server?", "Two jobs are queued."])
+    }
+
+    @Test func closingTheOnlyChatLeavesNoChatChosen() async throws {
+        let harness = Harness()
+        harness.fake.addBotChat(id: 1, title: "Home", username: "home_bot")
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+
+        model.closeChat(ChatID(1))
+
+        #expect(model.chats.isEmpty)
+        #expect(model.selectedChatID == nil)
+        #expect(model.currentChat == nil)
+        #expect(model.chatsLoaded)
+    }
+
+    @Test func closingTheChatVoiceModeIsTalkingToEndsVoiceMode() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        await model.setVoiceMode(true)
+        #expect(model.voiceLoop.state == .listening(partial: ""))
+
+        model.closeChat(ChatID(1))
+
+        #expect(!model.isVoiceMode)
+        #expect(model.voiceLoop.state == .off)
+    }
+
+    @Test func closingAnEmptyChatForgetsIt() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        harness.fake.deleteAllMessages(in: 2)
+        let relaunched = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: relaunched))
+        #expect(relaunched.chats == [home, laptop])
+
+        relaunched.closeChat(ChatID(2))
+
+        #expect(relaunched.chats == [home])
+        let requestsBefore = harness.fake.requests.count
+        let again = harness.relaunchedModelOnTheSameAccount()
+        #expect(await harness.startAndLoadChats(of: again))
+        #expect(again.chats == [home])
+        // Winston no longer asks TDLib for it.
+        #expect(!harness.fake.requests.dropFirst(requestsBefore).contains(.getChat(2)))
+    }
+}
