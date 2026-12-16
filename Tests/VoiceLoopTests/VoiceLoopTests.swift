@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import QuartzCore
 import Speech
 import Testing
 @testable import VoiceLoop
@@ -371,6 +372,39 @@ import Testing
         detector.update(text: "hello.", at: at(0))
         detector.pauseThreshold = .milliseconds(500)
         #expect(detector.isComplete(at: at(500)))
+    }
+}
+
+/// Where a push-to-talk hold begins, on the host clock, from when the button was touched.
+@MainActor
+@Suite struct HoldStartTests {
+    let now = AVAudioTime.hostTime(forSeconds: 1_000)
+
+    func seconds(_ seconds: Double) -> UInt64 {
+        AVAudioTime.hostTime(forSeconds: seconds)
+    }
+
+    @Test func aHoldBeginsWhenTheButtonWasTouchedNotWhenThePressReachesTheLoop() {
+        let touched = now - seconds(0.09)
+        #expect(VoiceLoop.holdStart(pressedAt: touched, now: now, cueWait: nil) == touched)
+    }
+
+    @Test func withoutATouchTimeOrWithOneStillToComeTheHoldBeginsNow() {
+        #expect(VoiceLoop.holdStart(pressedAt: nil, now: now, cueWait: nil) == now)
+        #expect(VoiceLoop.holdStart(pressedAt: now + seconds(0.01), now: now, cueWait: nil) == now)
+    }
+
+    @Test func withoutEchoCancellationTheHoldBeginsOnceTheStartCuePlayingNowHasPlayed() {
+        let wait = seconds(0.47)
+        #expect(VoiceLoop.holdStart(pressedAt: now - seconds(0.09), now: now, cueWait: wait) == now + wait)
+    }
+
+    @Test func aTouchsTimestampIsOnTheHostClock() {
+        // UITouch.timestamp and NSEvent.timestamp count seconds of uptime on the clock
+        // CACurrentMediaTime() reads.
+        let uptime = CACurrentMediaTime()
+        let host = mach_absolute_time()
+        #expect(abs(TimelineClock.milliseconds(from: host, to: VoiceLoop.hostTime(forUptime: uptime))) <= 1)
     }
 }
 

@@ -706,17 +706,27 @@ public final class VoiceLoop {
     /// rather than sending it early, so none of its words still to be reported are lost: both
     /// holds are sent as one utterance after this one is released. Does nothing unless
     /// `canTalk`, or while the button is already held.
-    public func beginTalking() {
+    ///
+    /// `pressedAt` is when the finger landed, in seconds of uptime (`UITouch.timestamp`): the
+    /// hold begins then, not when the press reaches the loop, so the time the gesture and the
+    /// main thread took to deliver it isn't cut off the first word. Audio the microphone tap has
+    /// already muted can't be had back, so the sooner the press arrives the better. Nil, for a
+    /// press with no touch such as VoiceOver's, begins the hold now. Nothing from before the
+    /// touch is ever kept.
+    public func beginTalking(pressedAt: TimeInterval? = nil) {
         guard canTalk, !isTalking else { return }
+        let pressed = pressedAt.map(Self.hostTime(forUptime:))
         isTalking = true
         speechQueue.removeAll()
         silence(consumingEcho: true, reason: "pushToTalk")
-        var start = TimelineClock.now()
+        let now = TimelineClock.now()
+        var cueWait: UInt64?
         if play(.listeningStarted), pipeline?.hasVoiceProcessing == false {
             // Without echo cancellation the microphone hears the cue as loud as it plays.
             let wait = SoundCue.listeningStarted.duration / .seconds(1) + Self.halfDuplexEchoMargin.seconds
-            start += AVAudioTime.hostTime(forSeconds: wait)
+            cueWait = AVAudioTime.hostTime(forSeconds: wait)
         }
+        let start = Self.holdStart(pressedAt: pressed, now: now, cueWait: cueWait)
         // Taps that waited for the reply stopped above follow the start cue, not delay it.
         updateWorkingCue()
         microphoneGate.open(at: start)
@@ -731,8 +741,24 @@ public final class VoiceLoop {
             transcript.open()
             pauseDetector.reset()
         }
-        pipeline?.timeline.talkStarted(pressedAt: nil, holdStart: start)
+        pipeline?.timeline.talkStarted(pressedAt: pressed, holdStart: start)
         updateListeningState()
+    }
+
+    /// Where a hold pressed at `pressedAt` (host time; nil without a touch) begins, on the host
+    /// clock: at the touch, or `now` without one or for a touch time still to come (a clock it
+    /// wasn't read from). `cueWait` after `now` instead when the start cue, playing from now,
+    /// must play out first.
+    package static func holdStart(pressedAt: UInt64?, now: UInt64, cueWait: UInt64?) -> UInt64 {
+        if let cueWait { return now + cueWait }
+        guard let pressedAt else { return now }
+        return min(pressedAt, now)
+    }
+
+    /// The host time (`mach_absolute_time`, the gate's clock) of `uptime`, seconds on the clock
+    /// `CACurrentMediaTime()` reads, which `UITouch.timestamp` and `NSEvent.timestamp` count on.
+    package static func hostTime(forUptime uptime: TimeInterval) -> UInt64 {
+        AVAudioTime.hostTime(forSeconds: max(0, uptime))
     }
 
     /// Push-to-talk's button is released: mutes the microphone at once and plays the stop cue,
