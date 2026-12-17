@@ -463,11 +463,33 @@ final class VoiceTimeline {
         logger.info("utterance sent", metadata(at: now(), audio: fedAudio.time, extra))
     }
 
-    /// The push-to-talk button was pressed. `audioMs` is how far the fed audio had got, which
-    /// lags the press by a buffer or more.
-    func talkStarted() {
+    /// The push-to-talk button was pressed. The line is dated `receivedAt`, when the press
+    /// reached the loop (`VoiceLoop.beginTalking`), and its `audioMs` is `audioAtReceipt`, how far
+    /// the fed audio had got then: usually short of the touch, but past it when the press came
+    /// late. `pressedAt` is when
+    /// the finger landed, in
+    /// host time, and nil for a press with no touch (VoiceOver's activation): `pressDelayMs`
+    /// runs from the touch to `receivedAt`, so it holds the gesture's delivery and any wait for
+    /// the main thread, not the loop's own work after. `holdStart` is when the hold begins:
+    /// `holdDelayMs` after the touch (after `receivedAt` without one). With a touch it is 0
+    /// unless the start cue must play first; without one it also holds stopping a reply.
+    func talkStarted(pressedAt: UInt64?, receivedAt: UInt64, audioAtReceipt: CMTime, holdStart: UInt64) {
         writeRecorded()
-        logger.info("talk started", metadata(at: now(), audio: fedAudio.time, [:]))
+        var extra: [String: CustomStringConvertible] = [
+            "holdDelayMs": TimelineClock.milliseconds(from: pressedAt ?? receivedAt, to: holdStart),
+        ]
+        extra["pressDelayMs"] = pressedAt.map { TimelineClock.milliseconds(from: $0, to: receivedAt) }
+        logger.info("talk started", metadata(at: receivedAt, audio: audioAtReceipt, extra))
+    }
+
+    /// The microphone tap kept the first frame of a hold. Dated when that frame was captured;
+    /// `lateMs` is how long after the hold was to begin: more than 0 when the tap had already
+    /// muted the start of the hold before the gate opened, when a re-press waited for the
+    /// buffer after the last release, or when the Mac's mute held it back.
+    func holdAudioStarted(_ start: MicrophoneGate.HoldStart) {
+        logger.info("hold audio started", metadata(at: start.captured, audio: start.audioTime, [
+            "lateMs": TimelineClock.milliseconds(from: start.requested, to: start.captured),
+        ]))
     }
 
     /// The push-to-talk button was released.
