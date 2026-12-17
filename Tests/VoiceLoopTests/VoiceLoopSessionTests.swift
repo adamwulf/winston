@@ -1323,15 +1323,17 @@ struct SoundCueTests {
         loop.toggleInputMute()
         #expect(await audioGoesBy(on: bed))
 
-        // The falling taps, loud, then the working taps, quiet, and nothing else.
-        let found = sounds(in: bed.audio.output[mutedAt...])
-        let loud = found.prefix { !$0.isQuiet }
-        let quietAfter = found.dropFirst(loud.count).allSatisfy { $0.isQuiet }
-        #expect(!loud.isEmpty)
-        #expect(quietAfter)
+        // The falling taps first, then the working taps whole, with nothing loud after them.
+        let output = Array(bed.audio.output[mutedAt...])
+        let onset = try #require(output.firstIndex { abs($0) >= 0.001 })
+        #expect(fallsInPitch(output, from: onset))
+        let taps = tapsAlone(in: output)
+        #expect(taps.count == 1)
+        let tapsStart = try #require(taps.first)
+        #expect(tapsStart > onset)
+        #expect(loudness(of: output[tapsStart...]).frames == 0)
         let expected = soundingFrames(of: .listeningStopped) + soundingFrames(of: .agentWorking)
         #expect(abs(bed.audio.playedFrames - expected) <= expected / 10)
-        #expect(loop.hasPlayedWorkingCue)
     }
 
     @Test func aReactionCuePlaysWhileListeningAndNotWhileOff() async throws {
@@ -1474,6 +1476,40 @@ struct SoundCueTests {
         loop.toggleInputMute()
         #expect(!loop.isInputMuted)
         #expect(await playsOnce(.listeningStarted, on: bed))
+    }
+}
+
+// The cue tests above tell the cues apart by pitch. These check that the measure does, on the
+// cues' own samples, with no engine.
+@Suite struct CuePitchMeasureTests {
+    private func onset(of samples: [Float]) throws -> Int {
+        try #require(samples.firstIndex { abs($0) >= 0.001 })
+    }
+
+    /// `cue` with 100 ms of silence after it, as the speaker plays it.
+    private func played(_ cue: SoundCue) -> [Float] {
+        cue.samples(sampleRate: 48_000) + [Float](repeating: 0, count: 4_800)
+    }
+
+    @Test func theStartTapsRiseAndTheStopTapsFall() throws {
+        let started = played(.listeningStarted)
+        let stopped = played(.listeningStopped)
+
+        #expect(try risesInPitch(started, from: onset(of: started)))
+        #expect(try !fallsInPitch(started, from: onset(of: started)))
+        #expect(try fallsInPitch(stopped, from: onset(of: stopped)))
+        #expect(try !risesInPitch(stopped, from: onset(of: stopped)))
+    }
+
+    @Test func theChimeAndAStopCueMissingItsLastTapAreNeither() throws {
+        let chime = played(.reaction)
+        #expect(try !fallsInPitch(chime, from: onset(of: chime)))
+        #expect(try !risesInPitch(chime, from: onset(of: chime)))
+
+        // The stop cue without its third tap.
+        let stopped = played(.listeningStopped)
+        let twoTaps = Array(stopped.prefix(6_720)) + [Float](repeating: 0, count: stopped.count - 6_720)
+        #expect(try !fallsInPitch(twoTaps, from: onset(of: twoTaps)))
     }
 }
 
@@ -1675,9 +1711,9 @@ private func soundingFrames(of cue: SoundCue) -> Int {
     cue.samples(sampleRate: 48_000).count { abs($0) >= 0.001 }
 }
 
-/// Whether the first sound in `OfflineAudio.output` from `scheduledAt` on starts
-/// `VoiceLoop.startCueDelay` after it, give or take 1 ms: the start cue, waiting on an engine that
-/// has just started or restarted. `scheduledAt` is how far the output had got as the cue was
+/// Whether the first sound in `OfflineAudio.output` from `scheduledAt` on is taps rising in pitch
+/// that start `VoiceLoop.startCueDelay` after it, give or take 1 ms: the start cue, waiting on an
+/// engine that has just started or restarted. `scheduledAt` is how far the output had got as the cue was
 /// scheduled. A test reads it right after the call that schedules the cue: the loop schedules it
 /// with no await after it, and the offline engines render on the main actor too, so no pass
 /// renders in between.
@@ -1685,7 +1721,7 @@ private func soundingFrames(of cue: SoundCue) -> Int {
 private func startCueSounds(on bed: VoiceTestBed, waitingFrom scheduledAt: Int) -> Bool {
     let delay = Int(VoiceLoop.startCueDelay / .seconds(1) * 48_000)
     guard let firstSound = bed.audio.output[scheduledAt...].firstIndex(where: { abs($0) >= 0.001 }) else { return false }
-    return abs(firstSound - scheduledAt - delay) <= 48
+    return abs(firstSound - scheduledAt - delay) <= 48 && risesInPitch(bed.audio.output, from: firstSound)
 }
 
 /// How many times `samples` cross zero while sounding: twice per cycle of a tone, so it says how
@@ -1696,14 +1732,36 @@ private func zeroCrossings(in samples: ArraySlice<Float>) -> Int {
     }
 }
 
-/// Whether the taps that start sounding at `onset` in `output` fall in pitch, as the stop cue's
-/// do: its first tap (30 ms, at E6) is a good deal higher than its third, 140 ms on (A5). The
-/// start cue's rise the other way.
-private func fallsInPitch(_ output: [Float], from onset: Int) -> Bool {
+/// How many times each of the three taps of a listening cue that starts sounding at `onset` in
+/// `output` crosses zero: each tap lasts 30 ms, 70 ms after the one before. Nil if `output` ends
+/// before the last tap would.
+private func tapCrossings(in output: [Float], from onset: Int) -> [Int]? {
     let tap = 1_440
-    let third = onset + 6_720
-    guard third + tap <= output.count else { return false }
-    return zeroCrossings(in: output[onset..<onset + tap]) > zeroCrossings(in: output[third..<third + tap]) * 5 / 4
+    let starts = (0..<3).map { onset + $0 * 3_360 }
+    guard let last = starts.last, last + tap <= output.count else { return nil }
+    return starts.map { zeroCrossings(in: output[$0..<$0 + tap]) }
+}
+
+/// How many times the start cue's taps, at A5, C♯6 and E6, cross zero (`tapCrossings`) at
+/// 48 kHz. The stop cue's are the same, the other way round. The reaction chime's are 62, 63 and
+/// 94.
+private let risingTapCrossings = [42, 56, 68]
+
+/// Whether `output` has the taps whose crossings are `expected`, each within 4, starting to sound
+/// at `onset`. A tap that doesn't sound crosses zero not at all.
+private func hasTaps(_ expected: [Int], in output: [Float], from onset: Int) -> Bool {
+    guard let crossings = tapCrossings(in: output, from: onset) else { return false }
+    return zip(crossings, expected).allSatisfy { abs($0 - $1) <= 4 }
+}
+
+/// Whether the taps of the stop cue, falling in pitch, start sounding at `onset` in `output`.
+private func fallsInPitch(_ output: [Float], from onset: Int) -> Bool {
+    hasTaps(risingTapCrossings.reversed(), in: output, from: onset)
+}
+
+/// Whether the taps of the start cue, rising in pitch, start sounding at `onset` in `output`.
+private func risesInPitch(_ output: [Float], from onset: Int) -> Bool {
+    hasTaps(risingTapCrossings, in: output, from: onset)
 }
 
 /// Waits while `seconds` of audio go by, long after a cue would have ended. Whether they did.

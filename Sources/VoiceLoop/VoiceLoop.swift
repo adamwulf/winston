@@ -224,7 +224,8 @@ public final class VoiceLoop {
         }
     }
     /// Whether `SoundCue.agentWorking` has played since `isAgentWorking` last turned on. A play
-    /// that was cut off before it finished, by a reply or by the engine stopping, doesn't count.
+    /// that was cut off before it finished, by a reply, by a mute that cut off the start cue ahead
+    /// of it, or by the engine stopping, doesn't count.
     @ObservationIgnored package private(set) var hasPlayedWorkingCue = false
     /// Whether a reply was cut off with the pitch shift on, and neither another reply nor the
     /// working cue has played since: see `workingCueLeadIn`.
