@@ -501,20 +501,21 @@ private struct TimelineBed {
     @Test func aPressSaysHowLongItTookToReachTheLoopAndWhereTheHoldBegins() {
         let bed = TimelineBed()
         bed.feedAnalyzer(900)
-        // Touched at 1000 ms; the loop hears of it at 1012 ms.
-        bed.clock.set(1012)
-        bed.timeline.talkStarted(pressedAt: bed.clock.at(1000), holdStart: bed.clock.at(1000))
+        // Touched at 1000 ms; the press reaches the loop at 1012 ms, and stopping a reply takes
+        // it until 1040 ms to write the line.
+        bed.clock.set(1040)
+        bed.timeline.talkStarted(pressedAt: bed.clock.at(1000), receivedAt: bed.clock.at(1012), holdStart: bed.clock.at(1000))
         // Without echo cancellation the hold begins once the start cue has played.
-        bed.clock.set(3008)
-        bed.timeline.talkStarted(pressedAt: bed.clock.at(3000), holdStart: bed.clock.at(3478))
-        // VoiceOver's activation has no touch: the hold begins when it reaches the loop.
-        bed.clock.set(5000)
-        bed.timeline.talkStarted(pressedAt: nil, holdStart: bed.clock.at(5000))
+        bed.clock.set(3010)
+        bed.timeline.talkStarted(pressedAt: bed.clock.at(3000), receivedAt: bed.clock.at(3008), holdStart: bed.clock.at(3478))
+        // VoiceOver's activation has no touch: the hold begins once the reply has been stopped.
+        bed.clock.set(5030)
+        bed.timeline.talkStarted(pressedAt: nil, receivedAt: bed.clock.at(5000), holdStart: bed.clock.at(5025))
 
         #expect(bed.recorder.metadata(of: "talk started") == [
             ["tMs": "1012", "session": "7", "audioMs": "900", "pressDelayMs": "12", "holdDelayMs": "0"],
             ["tMs": "3008", "session": "7", "audioMs": "900", "pressDelayMs": "8", "holdDelayMs": "478"],
-            ["tMs": "5000", "session": "7", "audioMs": "900", "holdDelayMs": "0"],
+            ["tMs": "5000", "session": "7", "audioMs": "900", "holdDelayMs": "25"],
         ])
     }
 

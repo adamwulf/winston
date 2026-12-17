@@ -463,19 +463,21 @@ final class VoiceTimeline {
         logger.info("utterance sent", metadata(at: now(), audio: fedAudio.time, extra))
     }
 
-    /// The push-to-talk button was pressed. `audioMs` is how far the fed audio had got, which
-    /// lags the press by a buffer or more. `pressedAt` is when the finger landed, in host time,
-    /// and nil for a press with no touch (VoiceOver's activation): `pressDelayMs` says how long
-    /// the press took to reach the loop. `holdStart` is when the hold begins: `holdDelayMs` after
-    /// the touch (after now without one), 0 unless the start cue must play first.
-    func talkStarted(pressedAt: UInt64?, holdStart: UInt64) {
+    /// The push-to-talk button was pressed. The line is dated `receivedAt`, when the press
+    /// reached the loop (`VoiceLoop.beginTalking`), and `audioMs` is how far the fed audio had
+    /// got, which lags the press by a buffer or more. `pressedAt` is when the finger landed, in
+    /// host time, and nil for a press with no touch (VoiceOver's activation): `pressDelayMs`
+    /// runs from the touch to `receivedAt`, so it holds the gesture's delivery and any wait for
+    /// the main thread, not the loop's own work after. `holdStart` is when the hold begins:
+    /// `holdDelayMs` after the touch (after `receivedAt` without one). With a touch it is 0
+    /// unless the start cue must play first; without one it also holds stopping a reply.
+    func talkStarted(pressedAt: UInt64?, receivedAt: UInt64, holdStart: UInt64) {
         writeRecorded()
-        let time = now()
         var extra: [String: CustomStringConvertible] = [
-            "holdDelayMs": TimelineClock.milliseconds(from: pressedAt ?? time, to: holdStart),
+            "holdDelayMs": TimelineClock.milliseconds(from: pressedAt ?? receivedAt, to: holdStart),
         ]
-        extra["pressDelayMs"] = pressedAt.map { TimelineClock.milliseconds(from: $0, to: time) }
-        logger.info("talk started", metadata(at: time, audio: fedAudio.time, extra))
+        extra["pressDelayMs"] = pressedAt.map { TimelineClock.milliseconds(from: $0, to: receivedAt) }
+        logger.info("talk started", metadata(at: receivedAt, audio: fedAudio.time, extra))
     }
 
     /// The microphone tap kept the first frame of a hold. Dated when that frame was captured;

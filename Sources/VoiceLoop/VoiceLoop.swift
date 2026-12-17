@@ -715,6 +715,7 @@ public final class VoiceLoop {
     /// touch is ever kept.
     public func beginTalking(pressedAt: TimeInterval? = nil) {
         guard canTalk, !isTalking else { return }
+        let received = TimelineClock.now()
         let pressed = pressedAt.map(Self.hostTime(forUptime:))
         isTalking = true
         speechQueue.removeAll()
@@ -744,7 +745,7 @@ public final class VoiceLoop {
             transcript.open()
             pauseDetector.reset()
         }
-        pipeline?.timeline.talkStarted(pressedAt: pressed, holdStart: start)
+        pipeline?.timeline.talkStarted(pressedAt: pressed, receivedAt: received, holdStart: start)
         updateListeningState()
     }
 
