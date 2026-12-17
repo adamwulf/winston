@@ -486,15 +486,17 @@ decides frame by frame from when each buffer was captured, so the words spoken
 right up to the release are kept, although their buffer reaches it a tenth of
 a second or more later.
 
-A hold begins when the finger lands, not when the press reaches the voice
-loop: on iOS the sheet's hold is a UIKit recognizer that begins on touch down
-and passes the touch's timestamp to `VoiceLoop.beginTalking(pressedAt:)`.
-In a simulator replica of the sheet, SwiftUI's `DragGesture` reported touches
-about 90 ms late, and the loop used to mute everything before it heard of the
-press, so that much was cut off the start of the first word (how often that
-cost the word itself wasn't measured).
-Since the tap is a buffer behind, what was said between the touch and the press
-arriving is kept unless the tap has already passed it; nothing from before the
+On iOS a hold begins when the finger lands, not when the press reaches the
+voice loop: the sheet's hold is a UIKit recognizer that begins on touch down
+and passes the touch's timestamp to `VoiceLoop.beginTalking(pressedAt:)`. (On
+the Mac, with no touch time, a hold begins when the press arrives; without echo
+cancellation it still begins once the start cue has played.) In a simulator
+replica of the sheet, SwiftUI's `DragGesture` reported touches about 90 ms
+late, and the loop used to mute everything captured before it heard of the
+press, which cuts the first word when Adam starts talking as he presses (that
+this is what he lost is inferred, not measured).
+Since the tap is a buffer behind, what was said between the touch and the gate
+opening is kept unless the tap has already passed it; nothing from before the
 touch is kept. The `talk started` and `hold audio started` timeline lines say
 how late each press arrived and how much of its start, if any, was lost (see
 [the press latency research](docs/research/push-to-talk-press-latency.md)).

@@ -35,10 +35,10 @@ software.
 | Step | Cost | How we know |
 |---|---|---|
 | SwiftUI `DragGesture(minimumDistance: 0)` reporting the touch | 85 to 101 ms after the touch landed (5 presses: 87 and 93 in a sheet; 86, 93 and 101 without one) | **Measured**, iOS 27.0 simulator, a replica of the sheet's layout and gesture, with and without a sheet |
-| UIKit delivering the touch to the app | 1 to 11 ms, once 36 ms | **Measured**, same replica (`UIApplication.sendEvent`) |
+| UIKit delivering the touch to the app (part of the row above) | 1 to 11 ms, once 36 ms | **Measured**, same replica (`UIApplication.sendEvent`) |
 | Main-thread work before `.onChange` runs | Unknown; adds to the above | Not measured on a device |
 | `silence()` stopping a reply before the clock was read | Unknown; only when a reply was playing | Read from the code |
-| The gate opening at `beginTalking()`'s time | Everything above is cut off the first word | Read from the code |
+| The gate opening at `beginTalking()`'s time | Everything captured from the touch until then was muted | Read from the code. That it cut Adam's first word assumes he started talking as he pressed: inferred |
 | Without echo cancellation, when the start cue plays: waiting for it | 470 ms | Read from the code. Only with echo cancellation off and sound cues on. Adam's iPhone logs have always had echo cancellation on (docs/research/echo-cancellation-regression.md), so this isn't his case |
 
 A release, by contrast, reached the handler about 2 ms after the finger lifted
@@ -62,10 +62,14 @@ treats a clipped onset wasn't measured.
 - **The hold begins at the touch.** `beginTalking(pressedAt:)` takes the
   touch's own timestamp (`UITouch.timestamp`, seconds on the clock
   `CACurrentMediaTime()` reads; a test checks it converts to the host clock
-  within 1 ms) and opens the gate from then. Because the tap is a buffer
-  behind, frames captured between the touch and the press reaching the loop
-  are kept whenever the tap hasn't got to them yet. Only when the press takes
-  longer to arrive than the tap's lag can some of the start still be lost.
+  between two host clock reads) and opens the gate from then, on iOS with echo
+  cancellation on. (Without echo cancellation the hold still begins once the
+  start cue has played, counted from when the cue is scheduled; macOS has no
+  touch time and begins when the press arrives.) Because the tap is a buffer
+  behind, frames captured between the touch and the gate opening are kept
+  whenever the tap hasn't got to them yet. Only when the press, plus the loop's
+  work before it opens the gate (stopping a reply), takes longer than the
+  tap's lag can some of the start still be lost.
 - **Nothing is captured earlier than before.** The engine already ran while
   the sheet was open (the system's microphone indicator was already on), and
   nothing captured before the touch is ever kept or passed to the recognizer.
@@ -78,13 +82,16 @@ depends on the device numbers below.
 
 ## Reading a device log
 
-`grep label=voice.timeline` and look at each hold:
+`grep label=voice.timeline`, take one `session` at a time, and sort its lines
+by `tMs`: lines are dated when things happened, so a hold's `hold audio
+started`, dated at the touch, usually comes before its `talk started`. For each
+hold:
 
 - `talk started` is dated when the press reached `VoiceLoop.beginTalking`.
   `pressDelayMs` runs from the touch to then: the gesture's delivery and any
   wait for the main thread, not the loop's own work after (stopping a reply,
-  the cue). Expect a few milliseconds; tens or more mean the main thread was
-  busy. `holdDelayMs` is how long after the touch the hold begins: 0, unless
+  the cue). Expect a few milliseconds; tens or more mean the press waited, in
+  the gesture or for the main thread (the line can't tell which). `holdDelayMs` is how long after the touch the hold begins: 0, unless
   echo cancellation is off and the start cue must play first. VoiceOver's
   activation has no touch, so it has no `pressDelayMs`, and its `holdDelayMs`,
   counted from the line, holds stopping a reply.
@@ -92,18 +99,21 @@ depends on the device numbers below.
   the hold was captured, and its `audioMs` is where that frame lands on the
   analyzer's timeline. `lateMs` runs from where the hold was to begin to that
   frame. Above 0 means one of:
-  - the press reached the loop after the tap had already muted the start of
-    the hold (a slow press; compare `pressDelayMs`). That audio is lost, and
-    it is the case for a look-back buffer;
+  - the gate opened after the tap had already muted the start of the hold:
+    a slow press (a large `pressDelayMs`), or, with a small one, the loop's
+    work before it opened the gate (stopping a reply). That audio is lost,
+    and it is the case for a look-back buffer;
   - the button was pressed again before the tap reached the last release: by
     design that hold begins with the buffer after the release;
   - on the Mac, the hold began muted and the mute was lifted later.
   The audio it covers may have been silence anyway, if Adam hadn't started
   talking. No line for a hold means the gate let nothing of it through: a hold
   released before the tap reached it, or muted throughout.
-- `first result` gives `wordStartMs`, where the first word kept starts on the
-  analyzer's timeline. Compare it with `hold audio started`'s `audioMs`: a first
-  word that starts well after the hold's audio began, when Adam spoke at once,
-  suggests the start of what he said wasn't recognized. `voice started` is a
+- `first result`, when the hold has one, gives `wordStartMs`, where the first
+  word kept starts on the analyzer's timeline. Compare it with `hold audio
+  started`'s `audioMs`: a first word that starts well after the hold's audio
+  began, when Adam spoke at once, suggests the start of what he said wasn't
+  recognized. A hold pressed again before the last one was sent carries on its
+  transcript, so it has no `first result` of its own. `voice started` is a
   loudness reading per buffer; it says when the microphone got loud, not what
   the recognizer did with it.

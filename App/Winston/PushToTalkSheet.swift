@@ -14,8 +14,9 @@ import WinstonCore
 /// On iOS the hold is a UIKit recognizer that begins as the finger lands, and the hold starts
 /// from the touch's own timestamp (`VoiceLoop.beginTalking(pressedAt:)`). SwiftUI's
 /// `DragGesture(minimumDistance: 0)` reported a touch 85 to 101 ms after it landed (measured in
-/// a simulator replica of this sheet, not on a device), and the loop muted everything before it
-/// heard of the press, which cut that much off the start of the first word.
+/// a simulator replica of this sheet, not on a device), and the loop muted everything captured
+/// before it heard of the press, which cuts the first word when Adam starts talking as he
+/// presses.
 struct PushToTalkSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss

@@ -465,7 +465,8 @@ final class VoiceTimeline {
 
     /// The push-to-talk button was pressed. The line is dated `receivedAt`, when the press
     /// reached the loop (`VoiceLoop.beginTalking`), and `audioMs` is how far the fed audio had
-    /// got, which lags the press by a buffer or more. `pressedAt` is when the finger landed, in
+    /// got when the line was written, which can already include the hold's first audio, since
+    /// the gate is open by then. `pressedAt` is when the finger landed, in
     /// host time, and nil for a press with no touch (VoiceOver's activation): `pressDelayMs`
     /// runs from the touch to `receivedAt`, so it holds the gesture's delivery and any wait for
     /// the main thread, not the loop's own work after. `holdStart` is when the hold begins:
