@@ -751,8 +751,9 @@ public final class VoiceLoop {
 
     /// Where a hold pressed at `pressedAt` (host time; nil without a touch) begins, on the host
     /// clock: at the touch, or `now` without one or for a touch time still to come (a clock it
-    /// wasn't read from). `cueWait` after `now` instead when the start cue, playing from now,
-    /// must play out first.
+    /// wasn't read from). `cueWait` after `now` instead when the start cue must play out first;
+    /// that counts from when the cue is scheduled, so a cue still playing ahead of it, which it
+    /// waits for, can leave the start cue's end inside the hold.
     package static func holdStart(pressedAt: UInt64?, now: UInt64, cueWait: UInt64?) -> UInt64 {
         if let cueWait { return now + cueWait }
         guard let pressedAt else { return now }
@@ -1180,7 +1181,7 @@ public final class VoiceLoop {
     private func checkForPause() {
         // What the audio and synthesizer threads recorded, written here on the main actor.
         pipeline?.timeline.writeRecorded()
-        if let holdStart = microphoneGate.takeHoldStart() {
+        for holdStart in microphoneGate.takeHoldStarts() {
             pipeline?.timeline.holdAudioStarted(holdStart)
         }
         pauseDetector.pauseThreshold = pauseThreshold
@@ -1345,6 +1346,10 @@ public final class VoiceLoop {
     /// another way.
     private func tearDown(_ kind: Teardown, playingStopCue: Bool = true) {
         runID += 1
+        // To this session's timeline, before a stop forgets it or a rebuild's session takes it.
+        for holdStart in microphoneGate.takeHoldStarts() {
+            pipeline?.timeline.holdAudioStarted(holdStart)
+        }
         startingPipeline?.tearDown()
         startingPipeline = nil
         if kind == .rebuild, let currentSpeech {

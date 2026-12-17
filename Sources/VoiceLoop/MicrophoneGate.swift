@@ -18,7 +18,7 @@ import Synchronization
 ///
 /// A hold can begin before the press reaches the gate (it begins at the touch), and the tap may
 /// already have muted the buffer the touch fell in. The hold's audio then begins with the next
-/// buffer; `takeHoldStart()` says where it began, for the timeline log.
+/// buffer; `takeHoldStarts()` says where it began, for the timeline log.
 ///
 /// Shared by the main actor and the audio thread; a `Mutex` guards it.
 final class MicrophoneGate: Sendable {
@@ -39,11 +39,19 @@ final class MicrophoneGate: Sendable {
         var isMuted = false
         /// When the hold began, in host time. Nil while there is no hold for the tap to pass.
         var start: UInt64?
-        /// Whether the tap has kept a frame of the hold beginning at `start`.
+        /// Whether the tap has let a frame of the hold beginning at `start` through.
         var startKept = false
-        /// Where the latest hold's audio began, from when the tap kept its first frame until the
-        /// main actor takes it.
-        var holdStart: HoldStart?
+        /// Where each hold's audio began, oldest first, from when the tap let its first frame
+        /// through until the main actor takes them. Room is reserved so the tap doesn't allocate
+        /// to append: a hold or two come between the main actor's takes, every 100 ms.
+        var holdStarts: [HoldStart]
+
+        init(isEnabled: Bool = false, isMuted: Bool = false) {
+            self.isEnabled = isEnabled
+            self.isMuted = isMuted
+            holdStarts = []
+            holdStarts.reserveCapacity(4)
+        }
         /// When the hold ended, in host time. Nil while the button is held.
         var end: UInt64?
         /// When the next hold begins, if the button was pressed again before the tap reached
@@ -110,12 +118,16 @@ final class MicrophoneGate: Sendable {
         }
     }
 
-    /// Where the latest hold's audio began, once, after the tap has kept its first frame. A hold
-    /// that kept nothing never says.
-    func takeHoldStart() -> HoldStart? {
+    /// Where each hold's audio began since the last call, oldest first, once the tap has let its
+    /// first frame through. A hold that let nothing through (too short, or muted throughout)
+    /// never says; one muted at first begins where the mute was lifted. Turning push-to-talk on
+    /// or off, or ending the hold, forgets the ones not yet taken.
+    func takeHoldStarts() -> [HoldStart] {
         state.withLock { state in
-            defer { state.holdStart = nil }
-            return state.holdStart
+            guard !state.holdStarts.isEmpty else { return [] }
+            // They go out in the old storage; the tap gets new storage of the same size.
+            defer { state.holdStarts.removeAll(keepingCapacity: true) }
+            return state.holdStarts
         }
     }
 
@@ -126,10 +138,11 @@ final class MicrophoneGate: Sendable {
     func keptFrames(_ frames: AVAudioFrameCount, sampleRate: Double, capturedAt captureTime: UInt64, audioStart: CMTime) -> Range<Int> {
         let count = Int(frames)
         /// The frame captured at `hostTime`: 0 for a time before the buffer, `count` after it.
-        func frame(at hostTime: UInt64) -> Int {
+        /// A time between two frames goes to the nearer one, or with `.up` to the later one.
+        func frame(at hostTime: UInt64, rounding rule: FloatingPointRoundingRule = .toNearestOrAwayFromZero) -> Int {
             guard hostTime > captureTime else { return 0 }
             let seconds = AVAudioTime.seconds(forHostTime: hostTime - captureTime)
-            return min(count, Int((seconds * sampleRate).rounded()))
+            return min(count, Int((seconds * sampleRate).rounded(rule)))
         }
         /// Where the buffer's frame `index` lands on the analyzer's timeline.
         func analyzerTime(ofFrame index: Int) -> CMTime {
@@ -141,15 +154,17 @@ final class MicrophoneGate: Sendable {
         func pushToTalkFrames(_ state: inout State) -> Range<Int> {
             guard state.isEnabled else { return 0..<count }
             guard let start = state.start else { return count..<count }
-            let first = frame(at: start)
+            // Rounded up: a hold that begins at the touch keeps no frame captured before it.
+            let first = frame(at: start, rounding: .up)
             let last = state.end.map { max(first, frame(at: $0)) } ?? count
-            if first < last, !state.startKept {
+            // While muted nothing gets through, so the hold's audio hasn't begun.
+            if first < last, !state.startKept, !state.isMuted {
                 state.startKept = true
-                state.holdStart = HoldStart(
+                state.holdStarts.append(HoldStart(
                     requested: start,
                     captured: captureTime + AVAudioTime.hostTime(forSeconds: Double(first) / sampleRate),
                     audioTime: analyzerTime(ofFrame: first)
-                )
+                ))
             }
             guard state.end != nil else { return first..<count }
             if last < count {
