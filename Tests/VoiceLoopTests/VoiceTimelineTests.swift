@@ -500,22 +500,37 @@ private struct TimelineBed {
 
     @Test func aPressSaysHowLongItTookToReachTheLoopAndWhereTheHoldBegins() {
         let bed = TimelineBed()
-        bed.feedAnalyzer(900)
-        // Touched at 1000 ms; the press reaches the loop at 1012 ms, and stopping a reply takes
-        // it until 1040 ms to write the line.
+        // Touched at 1000 ms; the press reaches the loop at 1012 ms, when 900 ms had been fed,
+        // and stopping a reply and feeding the hold's first audio take until 1040 ms.
+        bed.feedAnalyzer(1000)
         bed.clock.set(1040)
-        bed.timeline.talkStarted(pressedAt: bed.clock.at(1000), receivedAt: bed.clock.at(1012), holdStart: bed.clock.at(1000))
+        bed.timeline.talkStarted(
+            pressedAt: bed.clock.at(1000),
+            receivedAt: bed.clock.at(1012),
+            audioAtReceipt: CMTime(value: 900 * 16, timescale: 16_000),
+            holdStart: bed.clock.at(1000)
+        )
         // Without echo cancellation the hold begins once the start cue has played.
         bed.clock.set(3010)
-        bed.timeline.talkStarted(pressedAt: bed.clock.at(3000), receivedAt: bed.clock.at(3008), holdStart: bed.clock.at(3478))
+        bed.timeline.talkStarted(
+            pressedAt: bed.clock.at(3000),
+            receivedAt: bed.clock.at(3008),
+            audioAtReceipt: CMTime(value: 2900 * 16, timescale: 16_000),
+            holdStart: bed.clock.at(3478)
+        )
         // VoiceOver's activation has no touch: the hold begins once the reply has been stopped.
         bed.clock.set(5030)
-        bed.timeline.talkStarted(pressedAt: nil, receivedAt: bed.clock.at(5000), holdStart: bed.clock.at(5025))
+        bed.timeline.talkStarted(
+            pressedAt: nil,
+            receivedAt: bed.clock.at(5000),
+            audioAtReceipt: CMTime(value: 4900 * 16, timescale: 16_000),
+            holdStart: bed.clock.at(5025)
+        )
 
         #expect(bed.recorder.metadata(of: "talk started") == [
             ["tMs": "1012", "session": "7", "audioMs": "900", "pressDelayMs": "12", "holdDelayMs": "0"],
-            ["tMs": "3008", "session": "7", "audioMs": "900", "pressDelayMs": "8", "holdDelayMs": "478"],
-            ["tMs": "5000", "session": "7", "audioMs": "900", "holdDelayMs": "25"],
+            ["tMs": "3008", "session": "7", "audioMs": "2900", "pressDelayMs": "8", "holdDelayMs": "478"],
+            ["tMs": "5000", "session": "7", "audioMs": "4900", "holdDelayMs": "25"],
         ])
     }
 
