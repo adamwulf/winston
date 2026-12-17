@@ -465,7 +465,8 @@ final class VoiceTimeline {
 
     /// The push-to-talk button was pressed. The line is dated `receivedAt`, when the press
     /// reached the loop (`VoiceLoop.beginTalking`), and its `audioMs` is `audioAtReceipt`, how far
-    /// the fed audio had got then, which lags the touch by a buffer or more. `pressedAt` is when
+    /// the fed audio had got then: usually short of the touch, but past it when the press came
+    /// late. `pressedAt` is when
     /// the finger landed, in
     /// host time, and nil for a press with no touch (VoiceOver's activation): `pressDelayMs`
     /// runs from the touch to `receivedAt`, so it holds the gesture's delivery and any wait for
@@ -482,8 +483,9 @@ final class VoiceTimeline {
     }
 
     /// The microphone tap kept the first frame of a hold. Dated when that frame was captured;
-    /// `lateMs` is how long after the hold was to begin, which is more than 0 when the tap had
-    /// already muted the start of the hold before the press reached it.
+    /// `lateMs` is how long after the hold was to begin: more than 0 when the tap had already
+    /// muted the start of the hold before the gate opened, when a re-press waited for the
+    /// buffer after the last release, or when the Mac's mute held it back.
     func holdAudioStarted(_ start: MicrophoneGate.HoldStart) {
         logger.info("hold audio started", metadata(at: start.captured, audio: start.audioTime, [
             "lateMs": TimelineClock.milliseconds(from: start.requested, to: start.captured),

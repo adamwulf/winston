@@ -27,7 +27,8 @@ final class MicrophoneGate: Sendable {
         /// When the hold was to begin, in host time (`open(at:)`).
         let requested: UInt64
         /// When the first frame kept for it was captured, in host time: `requested`, or later
-        /// by however much of the hold the tap had muted before the hold reached the gate.
+        /// when the tap had muted the start before the hold reached the gate, when a re-press
+        /// waited for the buffer after the last release, or when the mute held it back.
         let captured: UInt64
         /// Where that frame lands on the analyzer's timeline.
         let audioTime: CMTime
@@ -137,7 +138,9 @@ final class MicrophoneGate: Sendable {
 
     /// Where each hold's audio began since the last call, oldest first, once the tap has let its
     /// first frame through. A hold that let nothing through (too short, or muted throughout)
-    /// never says; one muted at first begins where the mute was lifted. Turning push-to-talk on
+    /// never says; one muted at first begins with the first buffer the tap reads unmuted. On iOS
+    /// the AirPods mute silences the input before the gate, which still lets the frames
+    /// through, silent, and says so. Turning push-to-talk on
     /// or off, or ending the hold, forgets the ones not yet taken.
     func takeHoldStarts() -> [HoldStart] {
         // The tap gets new storage, made outside the lock, so it never waits on the heap; the

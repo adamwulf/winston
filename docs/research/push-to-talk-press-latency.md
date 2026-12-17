@@ -36,7 +36,7 @@ software.
 |---|---|---|
 | SwiftUI `DragGesture(minimumDistance: 0)` reporting the touch | 85 to 101 ms after the touch landed (5 presses: 87 and 93 in a sheet; 86, 93 and 101 without one) | **Measured**, iOS 27.0 simulator, a replica of the sheet's layout and gesture, with and without a sheet |
 | UIKit delivering the touch to the app (part of the row above) | 1 to 11 ms, once 36 ms | **Measured**, same replica (`UIApplication.sendEvent`) |
-| Main-thread work before `.onChange` runs | Unknown; adds to the above | Not measured on a device |
+| Extra wait for a busy main thread on a device | Unknown; adds to the above (the replica's main thread was idle) | Not measured on a device |
 | `silence()` stopping a reply before the clock was read | Unknown; only when a reply was playing | Read from the code |
 | The gate opening at `beginTalking()`'s time | Everything captured from the touch until then was muted | Read from the code. That it cut Adam's first word assumes he started talking as he pressed: inferred |
 | Without echo cancellation, when the start cue plays: waiting for it | 470 ms | Read from the code. Only with echo cancellation off and sound cues on. Adam's iPhone logs have always had echo cancellation on (docs/research/echo-cancellation-regression.md), so this isn't his case |
@@ -62,10 +62,10 @@ treats a clipped onset wasn't measured.
 - **The hold begins at the touch.** `beginTalking(pressedAt:)` takes the
   touch's own timestamp (`UITouch.timestamp`, seconds on the clock
   `CACurrentMediaTime()` reads; a test checks it converts to the host clock
-  between two host clock reads) and opens the gate from then, on iOS with echo
-  cancellation on. (Without echo cancellation the hold still begins once the
-  start cue has played, counted from when the cue is scheduled; macOS has no
-  touch time and begins when the press arrives.) Because the tap is a buffer
+  between two host clock reads) and opens the gate from then. The exceptions:
+  with echo cancellation off and the start cue playing, the hold begins 0.47 s
+  after the cue is scheduled; a press without a timestamp (the Mac, VoiceOver)
+  begins once the loop has stopped any reply. Because the tap is a buffer
   behind, frames captured between the touch and the gate opening are kept
   whenever the tap hasn't got to them yet. Only when the press, plus the loop's
   work before it opens the gate (stopping a reply), takes longer than the
@@ -90,8 +90,9 @@ hold:
 - `talk started` is dated when the press reached `VoiceLoop.beginTalking`.
   `pressDelayMs` runs from the touch to then: the gesture's delivery and any
   wait for the main thread, not the loop's own work after (stopping a reply,
-  the cue). Expect a few milliseconds; tens or more mean the press waited, in
-  the gesture or for the main thread (the line can't tell which). `holdDelayMs` is how long after the touch the hold begins: 0, unless
+  the cue). In the simulator replica it was 2 to 14 ms; tens or more mean the
+  press waited, in the gesture or for the main thread (the line can't tell
+  which). `holdDelayMs` is how long after the touch the hold begins: 0, unless
   echo cancellation is off and the start cue must play first. VoiceOver's
   activation has no touch, so it has no `pressDelayMs`, and its `holdDelayMs`,
   counted from the line, holds stopping a reply.
@@ -99,21 +100,29 @@ hold:
   the hold was captured, and its `audioMs` is where that frame lands on the
   analyzer's timeline. `lateMs` runs from where the hold was to begin to that
   frame. Above 0 means one of:
-  - the gate opened after the tap had already muted the start of the hold:
-    a slow press (a large `pressDelayMs`), or, with a small one, the loop's
-    work before it opened the gate (stopping a reply). That audio is lost,
-    and it is the case for a look-back buffer;
+  - the gate opened after the tap had already muted the start of the hold.
+    The gate's opening isn't logged: it comes `pressDelayMs` after the touch
+    plus the loop's work before it (stopping a reply; see `speech stop
+    requested` and `speech stopped`). A few milliseconds can happen even with a
+    fast press, when the touch falls at the end of a buffer the tap reads
+    promptly; tens or more mean a slow press or a slow reply stop. That audio
+    is lost, and a lot of it is the case for a look-back buffer;
   - the button was pressed again before the tap reached the last release: by
     design that hold begins with the buffer after the release;
   - on the Mac, the hold began muted and the mute was lifted later.
-  The audio it covers may have been silence anyway, if Adam hadn't started
+  `holdDelayMs` plus `lateMs` is the touch to the hold's first kept frame. The
+  audio it covers may have been silence anyway, if Adam hadn't started
   talking. No line for a hold means the gate let nothing of it through: a hold
-  released before the tap reached it, or muted throughout.
+  released before the tap reached it, or muted throughout on the Mac. (On iOS
+  the AirPods mute silences the input before the gate, so a muted hold still
+  gets a line.)
 - `first result`, when the hold has one, gives `wordStartMs`, where the first
   word kept starts on the analyzer's timeline. Compare it with `hold audio
   started`'s `audioMs`: a first word that starts well after the hold's audio
   began, when Adam spoke at once, suggests the start of what he said wasn't
-  recognized. A hold pressed again before the last one was sent carries on its
-  transcript, so it has no `first result` of its own. `voice started` is a
+  recognized; it is a hint, not proof, since the loop also drops words timed
+  in audio it has consumed. `wordStartMs` is left out when the result has no
+  word timings. A hold pressed again before the last one was sent carries on
+  its transcript, so it has no `first result` of its own. `voice started` is a
   loudness reading per buffer; it says when the microphone got loud, not what
   the recognizer did with it.

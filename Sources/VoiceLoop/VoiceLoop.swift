@@ -711,8 +711,9 @@ public final class VoiceLoop {
     /// hold begins then, not when the press reaches the loop, so the time the gesture and the
     /// main thread took to deliver it isn't cut off the first word. Audio the microphone tap has
     /// already muted can't be had back, so the sooner the press arrives the better. Nil, for a
-    /// press with no touch such as VoiceOver's, begins the hold now. Nothing from before the
-    /// touch is ever kept.
+    /// press with no touch such as VoiceOver's, begins the hold once any reply has been stopped.
+    /// Without echo cancellation the start cue's wait (above) applies either way. Nothing from
+    /// before the touch is ever kept.
     public func beginTalking(pressedAt: TimeInterval? = nil) {
         guard canTalk, !isTalking else { return }
         let received = TimelineClock.now()

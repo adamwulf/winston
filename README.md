@@ -488,9 +488,10 @@ a second or more later.
 
 On iOS a hold begins when the finger lands, not when the press reaches the
 voice loop: the sheet's hold is a UIKit recognizer that begins on touch down
-and passes the touch's timestamp to `VoiceLoop.beginTalking(pressedAt:)`. (On
-the Mac, with no touch time, a hold begins when the press arrives; without echo
-cancellation it still begins once the start cue has played.) In a simulator
+and passes the touch's timestamp to `VoiceLoop.beginTalking(pressedAt:)`. The
+exceptions: with echo cancellation off and the start cue playing, a hold begins
+0.47 s after the cue is scheduled; and a press without a timestamp (the Mac,
+VoiceOver) begins once the loop has stopped any reply. In a simulator
 replica of the sheet, SwiftUI's `DragGesture` reported touches about 90 ms
 late, and the loop used to mute everything captured before it heard of the
 press, which cuts the first word when Adam starts talking as he presses (that
