@@ -729,6 +729,9 @@ public final class VoiceLoop {
         let start = Self.holdStart(pressedAt: pressed, now: now, cueWait: cueWait)
         // Taps that waited for the reply stopped above follow the start cue, not delay it.
         updateWorkingCue()
+        // Read before the gate opens: everything fed so far was muted, but once it opens the tap
+        // can feed the hold's first audio, which starts at the touch, before the next line.
+        let fedBeforeHold = pipeline?.fedAudio.time ?? .zero
         microphoneGate.open(at: start)
         if release != nil {
             endRelease()
@@ -737,7 +740,7 @@ public final class VoiceLoop {
             // Words from before the press, such as late results for earlier audio, aren't
             // part of it.
             transcript.discard()
-            transcript.consume(through: pipeline?.fedAudio.time ?? .zero)
+            transcript.consume(through: fedBeforeHold)
             transcript.open()
             pauseDetector.reset()
         }
