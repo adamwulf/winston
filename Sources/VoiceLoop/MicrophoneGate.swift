@@ -45,13 +45,6 @@ final class MicrophoneGate: Sendable {
         /// through until the main actor takes them. Room is reserved so the tap doesn't allocate
         /// to append: a hold or two come between the main actor's takes, every 100 ms.
         var holdStarts: [HoldStart]
-
-        init(isEnabled: Bool = false, isMuted: Bool = false) {
-            self.isEnabled = isEnabled
-            self.isMuted = isMuted
-            holdStarts = []
-            holdStarts.reserveCapacity(4)
-        }
         /// When the hold ended, in host time. Nil while the button is held.
         var end: UInt64?
         /// When the next hold begins, if the button was pressed again before the tap reached
@@ -60,6 +53,19 @@ final class MicrophoneGate: Sendable {
         /// Where the latest hold ended on the analyzer's timeline, from when the tap reached its
         /// end until the main actor takes it.
         var heldThrough: CMTime?
+
+        init(isEnabled: Bool = false, isMuted: Bool = false) {
+            self.isEnabled = isEnabled
+            self.isMuted = isMuted
+            holdStarts = Self.emptyHoldStarts()
+        }
+
+        /// Empty, with room for the few hold starts that come between takes.
+        static func emptyHoldStarts() -> [HoldStart] {
+            var holdStarts: [HoldStart] = []
+            holdStarts.reserveCapacity(4)
+            return holdStarts
+        }
     }
 
     private let state = Mutex(State())
@@ -67,7 +73,12 @@ final class MicrophoneGate: Sendable {
     /// Turns push-to-talk on, muting the microphone except during a hold, or off. Either way,
     /// any hold is forgotten.
     func setEnabled(_ isEnabled: Bool) {
-        state.withLock { $0 = State(isEnabled: isEnabled, isMuted: $0.isMuted) }
+        // Made, and the old state freed, outside the lock, so the tap never waits on the heap.
+        var fresh = State(isEnabled: isEnabled)
+        state.withLock { state in
+            fresh.isMuted = state.isMuted
+            swap(&state, &fresh)
+        }
     }
 
     /// Mutes the microphone, letting nothing through until it is unmuted, or unmutes it.
@@ -106,7 +117,13 @@ final class MicrophoneGate: Sendable {
 
     /// Forgets any hold, leaving push-to-talk on or off.
     func endHold() {
-        state.withLock { $0 = State(isEnabled: $0.isEnabled, isMuted: $0.isMuted) }
+        // As in `setEnabled(_:)`, the heap is touched outside the lock.
+        var fresh = State()
+        state.withLock { state in
+            fresh.isEnabled = state.isEnabled
+            fresh.isMuted = state.isMuted
+            swap(&state, &fresh)
+        }
     }
 
     /// Where the last hold ended on the analyzer's timeline, once, after the tap has reached
@@ -123,12 +140,11 @@ final class MicrophoneGate: Sendable {
     /// never says; one muted at first begins where the mute was lifted. Turning push-to-talk on
     /// or off, or ending the hold, forgets the ones not yet taken.
     func takeHoldStarts() -> [HoldStart] {
-        state.withLock { state in
-            guard !state.holdStarts.isEmpty else { return [] }
-            // They go out in the old storage; the tap gets new storage of the same size.
-            defer { state.holdStarts.removeAll(keepingCapacity: true) }
-            return state.holdStarts
-        }
+        // The tap gets new storage, made outside the lock, so it never waits on the heap; the
+        // old storage goes out with what it holds.
+        var taken = State.emptyHoldStarts()
+        state.withLock { swap(&$0.holdStarts, &taken) }
+        return taken
     }
 
     /// Runs on the audio thread for each microphone buffer: `frames` frames at `sampleRate`,
