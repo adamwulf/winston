@@ -14,8 +14,8 @@ import WinstonCore
 /// On iOS the hold is a UIKit recognizer that begins as the finger lands, and the hold starts
 /// from the touch's own timestamp (`VoiceLoop.beginTalking(pressedAt:)`). SwiftUI's
 /// `DragGesture(minimumDistance: 0)` reported a touch 85 to 101 ms after it landed (measured in
-/// the simulator, with and without a sheet), and the loop muted everything before it heard of
-/// the press, so the start of the first word was lost.
+/// a simulator replica of this sheet, not on a device), and the loop muted everything before it
+/// heard of the press, which cut that much off the start of the first word.
 struct PushToTalkSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -178,7 +178,8 @@ private final class HoldRecognizer: UIGestureRecognizer {
     private var touch: UITouch?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        if touch == nil, let first = touches.first {
+        // The set is unordered; two fingers can land in one delivery.
+        if touch == nil, let first = touches.min(by: { $0.timestamp < $1.timestamp }) {
             touch = first
             touchedAt = first.timestamp
             state = .began
