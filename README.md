@@ -489,8 +489,10 @@ a second or more later.
 A hold begins when the finger lands, not when the press reaches the voice
 loop: on iOS the sheet's hold is a UIKit recognizer that begins on touch down
 and passes the touch's timestamp to `VoiceLoop.beginTalking(pressedAt:)`.
-SwiftUI's `DragGesture` reported touches about 90 ms late, and the loop used to
-mute everything before it heard of the press, which clipped the first word.
+In a simulator replica of the sheet, SwiftUI's `DragGesture` reported touches
+about 90 ms late, and the loop used to mute everything before it heard of the
+press, so that much was cut off the start of the first word (how often that
+cost the word itself wasn't measured).
 Since the tap is a buffer behind, what was said between the touch and the press
 arriving is kept unless the tap has already passed it; nothing from before the
 touch is kept. The `talk started` and `hold audio started` timeline lines say
