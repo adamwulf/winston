@@ -413,7 +413,8 @@ final class EchoLog {
         }
     }
 
-    /// The cue player was stopped to make way for a reply, cutting off `cues`: the stop began at
+    /// The cue player was stopped to make way for a reply, or for the stop cue of a mute, cutting
+    /// off `cues`: the stop began at
     /// `stopStarted` and returned at `stopEnded` (host time). A cue whose natural end has
     /// already been noted wasn't cut off.
     func cuesCutOff(_ cues: [(id: Int, cue: SoundCue)], stopStarted: UInt64, stopEnded: UInt64) {

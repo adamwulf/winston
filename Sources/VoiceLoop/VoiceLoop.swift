@@ -223,8 +223,11 @@ public final class VoiceLoop {
             updateWorkingCue()
         }
     }
-    /// Whether `SoundCue.agentWorking` has played since `isAgentWorking` last turned on. A play
-    /// that was cut off before it finished, by a reply or by the engine stopping, doesn't count.
+    /// Whether `SoundCue.agentWorking` has been played since `isAgentWorking` last turned on. It
+    /// turns true as soon as the taps are scheduled, even queued behind another cue. Taps cut off
+    /// before they finished turn it false again, to play again in full: by a reply, by the engine
+    /// stopping, or by a mute that cuts off an unfinished start cue, which stops every cue on the
+    /// player.
     @ObservationIgnored package private(set) var hasPlayedWorkingCue = false
     /// Whether a reply was cut off with the pitch shift on, and neither another reply nor the
     /// working cue has played since: see `workingCueLeadIn`.
@@ -617,9 +620,10 @@ public final class VoiceLoop {
         }
         // Adam can talk now, also after a rebuild or an interruption. Does nothing if the engine
         // is being rebuilt; the rebuild's start plays it. With push-to-talk, he can talk only
-        // once he presses, which plays it then, and while muted only once he unmutes.
+        // once he presses, which plays it then, and while muted only once he unmutes. It waits
+        // for the new engine's output to settle (see `startCueDelay`).
         if !isPushToTalk && !isInputMuted {
-            play(.listeningStarted)
+            play(.listeningStarted, leadIn: Self.startCueDelay / .seconds(1))
         }
         // Replies carried over a rebuild, or queued while starting. Does nothing if the engine
         // is being rebuilt.
@@ -989,12 +993,26 @@ public final class VoiceLoop {
     /// engine. A cue still playing finishes first. Returns whether it plays.
     @discardableResult
     public func play(_ cue: SoundCue) -> Bool {
+        // The working cue starts once the reply before it is out of the pitch shift.
+        play(cue, leadIn: cue == .agentWorking ? workingCueLeadIn : 0)
+    }
+
+    /// How long the start cue waits, as silence ahead of it on the cue player, when it plays on
+    /// an engine that has only just started or restarted. Played the moment a new engine started,
+    /// it went unheard on the iPhone, though the stop cue, on an engine that has run a while, was
+    /// heard. Nothing says when a new engine's output reaches the speaker, so it waits a fixed
+    /// time: a third of a second, Adam's suggestion. Tune it here. Silence on the player rather
+    /// than a timer, so a cue the engine stops during the wait is still unfinished, and plays
+    /// again once the engine restarts.
+    nonisolated package static let startCueDelay: Duration = .milliseconds(330)
+
+    /// `play(_:)`, with `leadIn` seconds of silence ahead of `cue` on the cue player.
+    @discardableResult
+    private func play(_ cue: SoundCue, leadIn: Double) -> Bool {
         guard playsSoundCues, let pipeline, pipeline.engine.isRunning else { return false }
         lastCueID += 1
         let id = lastCueID
         unfinishedCues.append((id, cue))
-        // The working cue starts once the reply before it is out of the pitch shift.
-        let leadIn = cue == .agentWorking ? workingCueLeadIn : 0
         if cue == .agentWorking {
             shiftedReplyWasCutOff = false
         }
@@ -1509,9 +1527,8 @@ public final class VoiceLoop {
             try pipeline.restartEngine()
             echo.noteEngineStart()
             Self.log.notice("audio engine restarted", pipeline.formatContext)
-            for cue in interruptedCues where cue != .agentWorking {
-                play(cue)
-            }
+            // The start cue waits for the restarted engine's output, as at a start.
+            replay(interruptedCues)
             speakNextIfIdle()
             // Taps that waited for the engine, or for the reply it cut off. Not during a start,
             // which plays them itself, after its start cue.
@@ -1847,8 +1864,9 @@ public final class VoiceLoop {
         Self.log.notice("input mute observer removed", ["platform": Self.platform])
     }
 
-    /// The AirPods mute changed: shows it, and plays the stop cue on mute and the start cue on
-    /// unmute. On macOS the handler has muted or unmuted `microphoneGate` already. `source` says
+    /// The AirPods mute changed: shows it, and plays the stop cue on mute, cutting off a start cue
+    /// that hasn't finished, and the start cue on unmute. On macOS the handler has muted or
+    /// unmuted `microphoneGate` already. `source` says
     /// what told the loop, `notification`, `remoteCommand` or `button`, for the logs.
     private func inputMuteChanged(_ isMuted: Bool, source: String) {
         var fields: [String: CustomStringConvertible] = [
@@ -1863,7 +1881,16 @@ public final class VoiceLoop {
         guard isMuted != isInputMuted else { return }
         isInputMuted = isMuted
         nowPlaying?.setMuted(isMuted)
+        // A start cue that hasn't finished, as one still waiting on a new engine, would say Adam
+        // can talk after the mute, and hold up the stop cue.
+        let othersCutOff = isMuted ? pipeline.flatMap { cutOffCues(on: $0) { $0 == .listeningStarted } } : nil
         play(isMuted ? .listeningStopped : .listeningStarted)
+        if let othersCutOff {
+            // The cues cut off with it, such as a reaction, and any working taps, follow the stop
+            // cue.
+            replay(othersCutOff)
+            updateWorkingCue()
+        }
     }
 
     /// Takes a press of the AirPods stem as a media remote command too, while voice mode runs.
@@ -2362,8 +2389,18 @@ public final class VoiceLoop {
     /// after the engine stops by itself. The taps wait to play again in full once nothing is
     /// said, if the agent is still working.
     private func cutOffWorkingCue(on pipeline: Pipeline) {
-        guard unfinishedCues.contains(where: { $0.cue == .agentWorking }) else { return }
-        let otherCues = unfinishedCues.map(\.cue).filter { $0 != .agentWorking }
+        guard let otherCues = cutOffCues(on: pipeline, where: { $0 == .agentWorking }) else { return }
+        Self.log.info("working cue cut off", ["reason": "speaking"])
+        replay(otherCues)
+    }
+
+    /// Stops the cue player at once if an unfinished cue is one `isCutOff` picks. Stopping the
+    /// player stops every cue on it: returns the others that hadn't finished, for the caller to
+    /// play again from the start (`replay(_:)`), or nil if it didn't stop the player. Working taps
+    /// cut off wait to play again in full through `updateWorkingCue()`.
+    private func cutOffCues(on pipeline: Pipeline, where isCutOff: (SoundCue) -> Bool) -> [SoundCue]? {
+        guard unfinishedCues.contains(where: { isCutOff($0.cue) }) else { return nil }
+        let otherCues = unfinishedCues.map(\.cue).filter { !isCutOff($0) }
         // For the echo log: the cut-off is known here, before any completion reports it. A
         // copy, not a new array.
         let cutOff = unfinishedCues
@@ -2371,10 +2408,19 @@ public final class VoiceLoop {
         let stopStarted = TimelineClock.now()
         pipeline.cuePlayer.stop()
         echo.cuesCutOff(cutOff, stopStarted: stopStarted, stopEnded: TimelineClock.now())
-        hasPlayedWorkingCue = false
-        Self.log.info("working cue cut off", ["reason": "speaking"])
-        for cue in otherCues {
-            play(cue)
+        if cutOff.contains(where: { $0.cue == .agentWorking }) {
+            hasPlayedWorkingCue = false
+        }
+        return otherCues
+    }
+
+    /// Plays `cues`, cut off before they finished, again from the start, in order. Not the
+    /// working cue, which plays again through `updateWorkingCue()`. A start cue waits
+    /// `startCueDelay` again: it may have been cut off while it waited for a new engine's output,
+    /// and how much of that wait was left isn't kept.
+    private func replay(_ cues: [SoundCue]) {
+        for cue in cues where cue != .agentWorking {
+            play(cue, leadIn: cue == .listeningStarted ? Self.startCueDelay / .seconds(1) : 0)
         }
     }
 }

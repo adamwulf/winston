@@ -270,7 +270,10 @@ Inside it:
 - **Sound cues:** a few soft taps rising in pitch when listening starts (also
   after the engine is rebuilt or a call ends), so Adam knows he can talk, and
   falling when it stops. They are synthesized in code and play through the
-  loop's engine, so echo cancellation keeps them out of the transcript.
+  loop's engine, so echo cancellation keeps them out of the transcript. The
+  start taps wait a third of a second (`VoiceLoop.startCueDelay`) on an engine
+  that has just started or restarted: played at once, they went unheard on the
+  iPhone, before the new engine's output was reaching the speaker.
 - **Working cue** (added later): when the bot in the current chat starts
   typing, three low, quiet taps play once, like fingers on a desk, so Adam
   hears a reply is on its way. They play again only after the bot stops typing
