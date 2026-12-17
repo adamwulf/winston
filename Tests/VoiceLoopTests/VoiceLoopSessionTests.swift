@@ -1334,6 +1334,8 @@ struct SoundCueTests {
         #expect(loudness(of: output[tapsStart...]).frames == 0)
         let expected = soundingFrames(of: .listeningStopped) + soundingFrames(of: .agentWorking)
         #expect(abs(bed.audio.playedFrames - expected) <= expected / 10)
+        // Played again, so a reply ending later doesn't play them a third time.
+        #expect(loop.hasPlayedWorkingCue)
     }
 
     @Test func aReactionCuePlaysWhileListeningAndNotWhileOff() async throws {
@@ -1501,15 +1503,19 @@ struct SoundCueTests {
         #expect(try !risesInPitch(stopped, from: onset(of: stopped)))
     }
 
-    @Test func theChimeAndAStopCueMissingItsLastTapAreNeither() throws {
+    @Test func theChimeAndAStopCueMissingATapAreNeither() throws {
         let chime = played(.reaction)
         #expect(try !fallsInPitch(chime, from: onset(of: chime)))
         #expect(try !risesInPitch(chime, from: onset(of: chime)))
 
-        // The stop cue without its third tap.
+        // The stop cue without its third tap, and without its second (70 ms, 30 ms long).
         let stopped = played(.listeningStopped)
-        let twoTaps = Array(stopped.prefix(6_720)) + [Float](repeating: 0, count: stopped.count - 6_720)
-        #expect(try !fallsInPitch(twoTaps, from: onset(of: twoTaps)))
+        let noThirdTap = Array(stopped.prefix(6_720)) + [Float](repeating: 0, count: stopped.count - 6_720)
+        #expect(try !fallsInPitch(noThirdTap, from: onset(of: noThirdTap)))
+        var noSecondTap = stopped
+        noSecondTap.replaceSubrange(3_360..<4_800, with: repeatElement(0, count: 1_440))
+        #expect(try !fallsInPitch(noSecondTap, from: onset(of: noSecondTap)))
+        #expect(try !risesInPitch(noSecondTap, from: onset(of: noSecondTap)))
     }
 }
 
