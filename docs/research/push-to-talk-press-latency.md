@@ -83,9 +83,10 @@ depends on the device numbers below.
 ## Reading a device log
 
 `grep label=voice.timeline`, take one `session` at a time, and sort its lines
-by `tMs`: lines are dated when things happened, so a hold's `hold audio
-started`, dated at the touch, usually comes before its `talk started`. For each
-hold:
+by `tMs`: lines are dated when things happened. A hold's `hold audio started`
+is dated at its first kept frame, which is the touch when nothing was lost, so
+it often sorts before its `talk started`; it sorts after it when the gate
+missed the start or waited for the start cue. For each hold:
 
 - `talk started` is dated when the press reached `VoiceLoop.beginTalking`.
   `pressDelayMs` runs from the touch to then: the gesture's delivery and any
