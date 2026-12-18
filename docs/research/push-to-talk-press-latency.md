@@ -1,5 +1,7 @@
 # Push-to-talk: why the start of what Adam says was lost
 
+This study measured the earlier always-on recording session. In the push-to-talk experiment described in the README, each hold starts a new engine. The timing below predates that startup delay.
+
 Status: findings and fix, 2026-12-16. Adam reported that with push-to-talk on,
 the microphone seemed to take half a second to a second to turn on after he
 pressed and held the button, so the start of what he said was lost.

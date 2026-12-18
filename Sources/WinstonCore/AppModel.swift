@@ -358,6 +358,10 @@ public final class AppModel {
         voiceLoop.onStoppedForDeviceChange = { [weak self] in
             self?.leaveVoiceMode()
         }
+        voiceLoop.onPushToTalkStartFailed = { [weak self] error in
+            self?.leaveVoiceMode()
+            self?.errorMessage = userMessage(for: error)
+        }
     }
 
     isolated deinit {

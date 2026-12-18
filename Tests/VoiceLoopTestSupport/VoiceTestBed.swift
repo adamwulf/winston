@@ -20,6 +20,7 @@ package final class VoiceTestBed {
     package var recognizerStartError: (any Error)?
     /// When set, creating an audio engine fails with it.
     package var engineError: (any Error)?
+    package private(set) var engineAttempts = 0
     /// Whether the microphone can do voice processing (echo cancellation).
     package var hasVoiceProcessing = true
     /// How many times the loop has tried to turn voice processing on.
@@ -78,6 +79,7 @@ package final class VoiceTestBed {
                 return recognizer
             },
             makeEngine: { [self] in
+                engineAttempts += 1
                 if let engineError {
                     throw engineError
                 }

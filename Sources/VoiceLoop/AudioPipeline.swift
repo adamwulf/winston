@@ -31,6 +31,8 @@ final class Pipeline {
     /// The `voice.timeline` log for this listening session.
     let timeline: VoiceTimeline
     var recognizer: (any Recognizer)?
+    /// Reads final results even after a push-to-talk release stops the engine and its tasks.
+    var listener: Task<Void, Never>?
     var tasks: [Task<Void, Never>] = []
     private let analyzerFormat: AVAudioFormat
 

@@ -52,6 +52,19 @@ private final class FinishCounter: Sendable {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct SpeechPlaybackTests {
+    @Test func aCompletionCallbackAfterTheEngineStopsDoesNotCompleteAReply() async throws {
+        let bed = VoiceTestBed()
+        let player = PreviewPlayer(environment: bed.environment)
+        var completed: Bool?
+        let playback = try player.play(pitch: 1) { _, played in completed = played }
+        let engine = try #require(bed.audio.engines.last)
+        // An empty synthesis invokes the same completion as the last buffer, without
+        // relying on the engine to deliver it or posting a configuration notification.
+        engine.stop()
+        playback.synthesisFinished()
+        #expect(await eventually { completed == false })
+    }
+
     @Test func shortSpeechPlaysAtFullVolumeFromStartToEnd() throws {
         let engine = AVAudioEngine()
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))

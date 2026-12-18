@@ -66,6 +66,94 @@ private func framesPlayed(previewing text: String, by loop: VoiceLoop, on bed: V
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct InterruptionTests {
+    @Test(arguments: [true, false])
+    func aPushToTalkReplyResumesWithoutStartingTheMicrophone(pauses: Bool) async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        loop.pausesOtherAudio = pauses
+        try await loop.start()
+        defer { loop.stop() }
+        loop.speak(longPreview)
+        loop.speak("Next.")
+        let engine = try #require(bed.audio.engines.last)
+        let session = AVAudioSession.sharedInstance()
+        #expect(session.category == .playback)
+        #expect(session.categoryOptions.contains(.mixWithOthers) == !pauses)
+
+        engine.stop()
+        postInterruption(.began)
+        try #require(await eventually { loop.state == .listening(partial: "") })
+        try await settle()
+        loop.speak("Last.")
+        #expect(bed.audio.engines.count == 1)
+        postInterruption(.ended, options: .shouldResume)
+
+        #expect(await eventually { bed.systemVoiceTexts == [longPreview, longPreview, "Next.", "Last."] })
+        #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
+        #expect(bed.recognizers.isEmpty)
+        #expect(loop.canTalk)
+    }
+
+    @Test func aReplyCanStartAfterSiriHandsOffWithoutAnInterruptionNotification() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+
+        bed.engineError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+        loop.speak("Hello.")
+        bed.engineError = nil
+
+        #expect(await eventually { bed.systemVoiceTexts == ["Hello."] })
+        #expect(bed.recognizers.isEmpty)
+    }
+
+    @Test func aLateInterruptionEndResumesRepliesAfterOneSharedSetOfRetries() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+        loop.handleInterruption(.began)
+        bed.engineError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+        loop.speak("One.")
+        postDidBecomeActive()
+        try #require(await eventually { bed.engineAttempts > 0 })
+
+        loop.speak("Two.")
+        try #require(await eventually { bed.engineAttempts >= 4 })
+        try await settle(.milliseconds(400))
+        #expect(bed.engineAttempts == 4)
+        bed.engineError = nil
+        postInterruption(.ended, options: .shouldResume)
+
+        #expect(await eventually { bed.systemVoiceTexts == ["One.", "Two."] })
+        #expect(bed.recognizers.isEmpty)
+    }
+
+    @Test func releasingDuringAnInterruptionPreventsRecordingFromResuming() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+        loop.beginTalking()
+        try #require(await eventually { loop.hasRunningPipeline })
+        #expect(AVAudioSession.sharedInstance().category == .playAndRecord)
+
+        loop.handleInterruption(.began)
+        loop.endTalking()
+        loop.handleInterruption(.ended(shouldResume: true))
+        try await settle()
+
+        #expect(bed.recognizers.count == 1)
+        #expect(bed.recognizer.isCancelled)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(loop.canTalk)
+    }
+
     @Test func anInterruptionPausesListeningAndItsEndResumesIt() async throws {
         let bed = VoiceTestBed()
         let loop = try await startedLoop(on: bed)
