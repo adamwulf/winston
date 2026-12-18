@@ -139,13 +139,14 @@ package final class ScriptedRecognizer: Recognizer {
         continuation.yield(piece)
     }
 
-    /// Runs after the input ends, before the final results, with the duration of the recording.
+    /// Runs after the input ends, before the final results, with the full input duration
+    /// including any silence appended after the recording.
     package var whenFinalizing: (@MainActor @Sendable (CMTime) async -> Void)? {
         get { state.withLock { $0.whenFinalizing } }
         set { state.withLock { $0.whenFinalizing = newValue } }
     }
 
-    /// The duration of the recording each time the recognizer was asked to finish.
+    /// The input duration in seconds, including trailing silence, for each call to `finish()`.
     package var finalizations: [Double] {
         state.withLock { $0.finalizations.map(\.seconds) }
     }
@@ -181,7 +182,7 @@ package final class ScriptedRecognizer: Recognizer {
         state.withLock { $0.isCancelled }
     }
 
-    /// How many frames of microphone audio it has been fed, in `audioFormat`.
+    /// How many input frames it has been fed in `audioFormat`, including trailing silence.
     package var heardFrames: Int {
         state.withLock { $0.heardFrames }
     }

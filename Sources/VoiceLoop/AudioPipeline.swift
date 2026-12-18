@@ -20,7 +20,7 @@ final class Pipeline {
     /// Microphone audio in the analyzer's format, for `SpeechAnalyzer.start(inputSequence:)`.
     let inputs: AsyncStream<AnalyzerInput>
     private let inputContinuation: AsyncStream<AnalyzerInput>.Continuation
-    /// How far along the analyzer's timeline the fed audio reaches.
+    /// How far the microphone audio reaches, excluding any silence appended at release.
     let fedAudio: FedAudioClock
     /// Push-to-talk's mute, the voice loop's own, so a hold carries on into a rebuilt pipeline.
     private let microphoneGate: MicrophoneGate
@@ -179,16 +179,21 @@ final class Pipeline {
     }
 
     /// Stops listening and speaking, but leaves the engine running so a cue can still play.
-    func stopListening() {
+    func stopListening(trailingSilence: TimeInterval = 0) {
         for task in tasks { task.cancel() }
         tasks = []
         engine.inputNode.removeTap(onBus: 0)
         speech.player.stop()
+        // Append silence to the analyzer input only. The transcript ends at fedAudio.time.
+        let frames = AVAudioFrameCount(trailingSilence * analyzerFormat.sampleRate)
+        if let silence = silentBuffer(frames: frames, in: analyzerFormat) {
+            inputContinuation.yield(AnalyzerInput(buffer: silence))
+        }
         inputContinuation.finish()
     }
 
-    func tearDown() {
-        stopListening()
+    func tearDown(trailingSilence: TimeInterval = 0) {
+        stopListening(trailingSilence: trailingSilence)
         cuePlayer.stop()
         engine.stop()
     }
@@ -254,8 +259,8 @@ final class Pipeline {
     }
 }
 
-/// The analyzer's timeline position: the audio fed to it so far, in its format. The timeline
-/// starts at 0 and each `AnalyzerInput(buffer:)` follows straight on from the previous one.
+/// The end of the microphone audio on the analyzer's timeline, starting at 0. Only buffers
+/// from the tap advance the clock, so it stops before any silence appended at release.
 /// Written on the audio thread, read on the main actor.
 final class FedAudioClock: Sendable {
     let sampleRate: Double
@@ -277,15 +282,12 @@ final class FedAudioClock: Sendable {
 /// The microphone or speech audio format can't be converted for the engine.
 struct AudioFormatError: Error {}
 
-/// `frames` of silence in `format`, which is deinterleaved float. Nil for none.
+/// `frames` of silence in a signed integer or float format. Nil for none.
 func silentBuffer(frames: AVAudioFrameCount, in format: AVAudioFormat) -> AVAudioPCMBuffer? {
     guard frames > 0,
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
-          let channels = buffer.floatChannelData else { return nil }
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
     buffer.frameLength = frames
-    for channel in 0..<Int(format.channelCount) {
-        channels[channel].update(repeating: 0, count: Int(frames))
-    }
+    zeroFrames(of: buffer, outside: 0..<0)
     return buffer
 }
 

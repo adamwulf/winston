@@ -181,7 +181,7 @@ can't see them.
 | A test can't have | Seam | Stand-in, under `Tests/` |
 |---|---|---|
 | TDLib and a Telegram account | `TDLibRequests` and `TDLibClientSource` in `TelegramLink` | `FakeTDLib`: keeps a pretend account, walks TDLib's login states, and sends updates as TDLib's JSON |
-| Permission prompts and the speech model | `requestPermissions` and `makeRecognizer` in `VoiceEnvironment`, and the `Recognizer` it makes: `start(inputs:)`, `results`, `finalize(through:)` and `cancel()` | `VoiceTestBed` and `ScriptedRecognizer`: a test says what was heard. Asked to finalize, it waits until it has read that far and reports its last volatile result again as final, as the analyzer does. It notes where the audio it is fed was loud (`soundHeard`) |
+| Permission prompts and the speech model | `requestPermissions` and `makeRecognizer` in `VoiceEnvironment`, and the `Recognizer` it makes: `start(inputs:)`, `results`, `finish()` and `cancel()` | `VoiceTestBed` and `ScriptedRecognizer` let a test say what was heard. Asked to finish, the recognizer reads all input, reports its last volatile result again as final and ends the results stream. It notes where the audio it is fed was loud (`soundHeard`) |
 | A microphone and a speaker | `makeEngine` and `enableVoiceProcessing` in `VoiceEnvironment` | `OfflineAudio`: real `AVAudioEngine`s in offline rendering mode, with a meter on what was played |
 | The Kokoro voices' 335 MB model | `KokoroEngine`, as `kokoro` in `VoiceEnvironment` | `FakeKokoro`: loads when the test says so, renders each sentence as a 0.2 s tone, keeps track of whether its model is stored, and has the dictionary words and phoneme symbols the test gives it |
 | Apple's on-device language model | `PronunciationSuggester`, as `pronunciationSuggester` in `AppModel`'s package init | `FakePronunciationSuggester`: available unless the test gives a reason it isn't, answers each request with the next answer the test gave it, can hold each answer back until the test lets it go, and notes which requests were cancelled |
@@ -467,7 +467,7 @@ In text mode, a long press on the mic button (or its Push to Talk accessibility 
 
 In this experiment, opening the sheet checks permissions and leaves the microphone free for Siri. Each press stops any reply and starts a fresh recording session. Wait for the rising taps before speaking. Without echo cancellation the microphone stays muted for another 0.3 s after the taps.
 
-Releasing stops the engine and returns the audio session immediately, so there are no falling taps. Audio still buffered by the device can be cut short. The recognizer finishes the recorded audio and Winston sends one 🎙️ message when the results end. If four seconds pass, the sheet closes, or another press starts sooner, Winston sends what it has so far. An empty hold sends nothing.
+Releasing stops the engine and returns the audio session immediately, so there are no falling taps. Audio still buffered by the device can be cut short. Winston appends 250 ms of silence to the captured audio to help the recognizer finish the last word. Only words starting in the recording count. Winston sends one 🎙️ message when the results end. If four seconds pass, the sheet closes, or another press starts sooner, Winston sends what it has so far. An empty hold sends nothing.
 
 Replies wait until the message is sent. They use a playback-only session that ends with the reply, leaving the microphone free between holds.
 
