@@ -2525,10 +2525,18 @@ struct PushToTalkTests {
         try #require(await eventually { sent.texts == ["Hello there."] })
         let reported = try #require(reportedAt)
         #expect(reported.duration(to: .now) < loop.pauseThreshold)
-        #expect(loop.pushToTalkTranscript == "Hello there.")
 
-        try #require(await eventually { loop.pushToTalkTranscript == nil })
+        // The sheet must be told when the words go away, even though the loop stays idle.
+        let changed = ChangeFlag()
+        let visible = withObservationTracking {
+            loop.pushToTalkTranscript
+        } onChange: {
+            MainActor.assumeIsolated { changed.isSet = true }
+        }
+        #expect(visible == "Hello there.")
+        try #require(await eventually { changed.isSet })
         #expect(reported.duration(to: .now) >= loop.pauseThreshold)
+        #expect(loop.pushToTalkTranscript == nil)
     }
 
     @Test func aHoldTheRecognizerNeverFinishesIsSentAfterTheTimeoutWithWhatWasHeard() async throws {
