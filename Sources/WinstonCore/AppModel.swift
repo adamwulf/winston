@@ -367,7 +367,7 @@ public final class AppModel {
         // After the saved voice is set: a Kokoro voice keeps its model.
         voiceLoop.removeUnusedKokoroModel()
         observeAppActivation()
-        // AirPods connecting or taken out end voice mode in the loop; the app leaves it too.
+        // A device change ends hands-free voice mode. Push-to-talk stays open.
         voiceLoop.onStoppedForDeviceChange = { [weak self] in
             self?.leaveVoiceMode()
         }
@@ -1997,8 +1997,7 @@ public final class AppModel {
             voiceLoop.isPushToTalk = true
             await setVoiceMode(true)
         } else {
-            // The sheet's dismissal also comes once voice mode has ended without it, as after a
-            // change of audio devices. Stopping the loop again then could cut off its stop cue.
+            // A failed start can already have ended voice mode before the sheet closes.
             guard isVoiceMode || voiceLoop.isPushToTalk else { return }
             // A shortcut may be waiting for this sheet to close before starting hands-free.
             leaveVoiceMode()

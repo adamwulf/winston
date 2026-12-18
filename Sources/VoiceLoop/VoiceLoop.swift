@@ -39,8 +39,8 @@ public final class VoiceLoop {
     }
 
     /// `.off` means voice mode is stopped: before the first successful `start()`, after
-    /// `stop()`, after the audio input or output device changes (AirPods connecting or taken
-    /// out; it plays the stop cue and doesn't start again), and after an unrecoverable failure
+    /// `stop()`, after the audio input or output device changes in hands-free mode,
+    /// and after an unrecoverable failure
     /// (a failed `start()`, a transcriber failure, an audio interruption iOS doesn't let it
     /// resume from, or the engine stopping itself more than 3 times in 10 seconds). While the
     /// engine is rebuilt after it stopped itself and couldn't start again, and during an audio
@@ -171,14 +171,12 @@ public final class VoiceLoop {
     /// Takes the media remote commands while voice mode runs (see `installRemoteCommands()`).
     /// Nil while it is off, and in tests that don't set `VoiceEnvironment.makeNowPlaying`.
     @ObservationIgnored private var nowPlaying: (any NowPlaying)?
-    /// Called when voice mode ends because the audio input or output device changed, such as
-    /// AirPods connecting or being taken out, right after `state` turns `.off`, so the app can
-    /// leave voice mode as if Adam had. Not called for any other stop. Voice mode doesn't start
-    /// again on its own, and plays the stop cue on the new devices, with push-to-talk too.
+    /// Called when a device change ends hands-free voice mode. In push-to-talk, only the
+    /// current hold is cancelled and the sheet stays ready for the next press.
     @ObservationIgnored public var onStoppedForDeviceChange: (@MainActor () -> Void)?
     #if os(macOS)
-    /// The default input and output at voice mode's first start, kept through rebuilds: voice
-    /// mode ends when they are no longer these. Nil while it is off. iOS has none: each route
+    /// The default input and output at recording start, kept through rebuilds. Recording
+    /// ends when they change. Nil between recordings. iOS has none: each route
     /// change carries its own routes.
     @ObservationIgnored private var deviceBaseline: AudioDevices?
     #endif
@@ -603,7 +601,7 @@ public final class VoiceLoop {
             Task { [weak self, weak pipeline] in
                 // The engine stops itself when the audio hardware changes. Start it again so
                 // listening carries on (on the iPhone every new engine stops once right after it
-                // starts), unless the devices changed: that ends voice mode.
+                // starts), unless the devices changed: that ends recording.
                 for await _ in configurationChanges {
                     guard let self, let pipeline, self.pipeline === pipeline else { return }
                     // Only the time: the echo log writes the change once it has been dealt with.
@@ -1305,6 +1303,8 @@ public final class VoiceLoop {
         /// pending after an interruption, and `state` is `.off`. If the engine is running, it
         /// plays the stop cue first, and the session is deactivated after that.
         case stop
+        /// Discard the interrupted recording and wait for a fresh press on the new device.
+        case cancelHold
         /// Stop recording and deactivate, keeping queued replies and the last results.
         case release
         /// The engine is about to be rebuilt: the queue is kept, with the message that was cut
@@ -1330,7 +1330,7 @@ public final class VoiceLoop {
         silence(consumingEcho: true, reason: "teardown")
         // Its engine goes, and with it whatever the shift was still holding.
         shiftedReplyWasCutOff = false
-        if kind == .stop {
+        if kind == .stop || kind == .cancelHold {
             speechQueue.removeAll()
             yieldHeldUtterance(trigger: "teardown")
         }
@@ -1386,7 +1386,7 @@ public final class VoiceLoop {
             #endif
             stopObservingRouteChanges()
             if state != .off {
-                Self.log.notice("voice mode stopped")
+                Self.log.notice(kind == .cancelHold ? "push-to-talk hold cancelled" : "voice mode stopped")
             }
             // Here, as this session ends, not in the task below, which may run after a new start.
             echo.voiceModeStopped()
@@ -2004,7 +2004,11 @@ public final class VoiceLoop {
         #endif
     }
 
-    /// An iOS route change: voice mode ends if a device came or went and the route's devices
+    private var deviceChangeAction: String {
+        isPushToTalk ? "cancelHold" : "stopVoiceMode"
+    }
+
+    /// An iOS route change: recording ends if a device came or went and the route's devices
     /// differ on the two sides of the change. Any other reason, such as the app's own category
     /// change or speaker override, or the route settling after the start, is ignored. Each
     /// change carries its own routes, read as it was posted, so one handled late can't hide
@@ -2015,7 +2019,7 @@ public final class VoiceLoop {
             "reason": change.reason,
             "before": change.previous.logDescription,
             "after": change.current.logDescription,
-            "action": stops ? "stopVoiceMode" : change.isDeviceChange ? "keepListening" : "ignore",
+            "action": stops ? deviceChangeAction : change.isDeviceChange ? "keepListening" : "ignore",
         ]
         #if os(iOS)
         // The session as it is now, which may be a little later than `after`.
@@ -2031,7 +2035,7 @@ public final class VoiceLoop {
     }
 
     #if os(macOS)
-    /// Ends voice mode if the default input or output is no longer the one in `deviceBaseline`,
+    /// Ends recording if the default input or output is no longer the one in `deviceBaseline`,
     /// and returns whether it did. `source` says what asked, for the logs. A check that finds
     /// nothing changed is logged only with `logsUnchanged`.
     private func stopIfDevicesChanged(source: String, logsUnchanged: Bool = true) -> Bool {
@@ -2043,7 +2047,7 @@ public final class VoiceLoop {
                 "source": source,
                 "before": baseline.logDescription,
                 "after": current.logDescription,
-                "action": changed ? "stopVoiceMode" : "keepListening",
+                "action": changed ? deviceChangeAction : "keepListening",
             ])
         }
         guard changed else { return false }
@@ -2052,17 +2056,22 @@ public final class VoiceLoop {
     }
     #endif
 
-    /// Ends voice mode because the audio devices changed, as when AirPods connect or are taken
-    /// out. It doesn't start again, and tells the app (`onStoppedForDeviceChange`). The stop cue
-    /// plays once the loop's engine is gone, on one of its own that only plays, so it reaches
-    /// whatever output is current now, without the microphone, and with push-to-talk too.
+    /// Stop recording before using a different device. Push-to-talk starts a new recording
+    /// on the next press. Hands-free mode ends. Both play the cue on the new output.
     private func stopForDeviceChange() {
-        tearDown(.stop, playingStopCue: false)
-        onStoppedForDeviceChange?()
+        if isPushToTalk {
+            tearDown(.cancelHold)
+        } else {
+            tearDown(.stop, playingStopCue: false)
+            onStoppedForDeviceChange?()
+        }
         if playsSoundCues {
             logIfVoiceModeRuns(source: "previewEngineStopCue")
             do {
-                try previewPlayer.play(.listeningStopped)
+                try previewPlayer.play(.listeningStopped) { [weak self] in
+                    guard let self, self.isPushToTalk else { return }
+                    self.speakNextIfIdle()
+                }
             } catch {
                 Self.log.warning("the stop cue failed to play after the audio devices changed", error.logContext())
             }
@@ -2076,7 +2085,9 @@ public final class VoiceLoop {
     private func speakNextIfIdle(playbackRetries: Int = 3) {
         guard currentSpeech == nil, transcript.isEmpty, !isTalking, release == nil, !speechQueue.isEmpty else { return }
         if isPushToTalk && state != .off {
-            guard !repliesInterrupted, playbackRetry == nil, let text = speechQueue.first else { return }
+            // A device-change stop cue uses the same player. Its completion resumes the queue.
+            guard !previewPlayer.isPlaying, !repliesInterrupted, playbackRetry == nil,
+                  let text = speechQueue.first else { return }
             // Replies use playback only, so Siri can still use the microphone.
             do {
                 let playback = try previewPlayer.play(pitch: speechPitch, pausingOtherAudio: pausesOtherAudio) { [weak self] playback, completed in
