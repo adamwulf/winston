@@ -132,6 +132,15 @@ public final class VoiceLoop {
     }
     /// Whether the push-to-talk button is held: from `beginTalking()` to `endTalking()`.
     public private(set) var isTalking = false
+    /// The sheet keeps the last words visible for a pause after they change, even if the
+    /// recognizer reports them and the loop sends them in the same update.
+    public var pushToTalkTranscript: String? {
+        guard isPushToTalk else { return nil }
+        if case .listening(let partial) = state, !partial.isEmpty { return partial }
+        return sentTranscript?.text
+    }
+    private var sentTranscript: (text: String, until: ContinuousClock.Instant)?
+
     /// A press can start recording once the push-to-talk sheet has permission.
     public var canTalk: Bool {
         isPushToTalk && state != .off
@@ -719,6 +728,7 @@ public final class VoiceLoop {
         speechQueue.removeAll()
         silence(consumingEcho: true, reason: "pushToTalk")
         yieldHeldUtterance(trigger: "nextPress")
+        sentTranscript = nil
         startInTask { [weak self] error in
             Self.log.error("starting push-to-talk failed", error.logContext())
             self?.onPushToTalkStartFailed?(error)
@@ -1187,6 +1197,15 @@ public final class VoiceLoop {
         let words = transcript.wordCount
         let utterance = transcript.take()
         guard !utterance.text.isEmpty, utterance.text != "." else { return }
+        if release != nil, let lastChange = pauseDetector.lastChange {
+            let until = lastChange + pauseThreshold
+            sentTranscript = (utterance.text, until)
+            // The recording's pause checks have stopped. Only clear this hold's words.
+            Task { [weak self] in
+                try await Task.sleep(until: until, clock: .continuous)
+                if self?.sentTranscript?.until == until { self?.sentTranscript = nil }
+            }
+        }
         (pipeline ?? self.release?.pipeline)?.timeline.utteranceSent(
             words: words,
             lastVoice: pauseDetector.lastVoice,
@@ -1230,6 +1249,7 @@ public final class VoiceLoop {
         } else if !isPushToTalk && state != .off && pipeline == nil {
             tearDown(.stop)
         }
+        sentTranscript = nil
         isTalking = false
         press = nil
     }
@@ -1320,8 +1340,9 @@ public final class VoiceLoop {
         }
         if kind != .release {
             transcript = Transcript()
+            sentTranscript = nil
+            pauseDetector.reset()
         }
-        pauseDetector.reset()
         // A cue cut off here isn't played again; the next start plays its own.
         unfinishedCues = []
         // For the echo log, which writes what it still holds for it after the teardown.
