@@ -3,8 +3,8 @@ import AVFoundation
 #endif
 
 /// The audio devices voice mode listens and speaks through: on iOS the audio session's route, on
-/// the Mac the system's default input and output. Voice mode ends when they change while it runs,
-/// as when AirPods connect or are taken out (see `VoiceLoop.onStoppedForDeviceChange`).
+/// the Mac the system's default input and output. A change ends hands-free voice mode or
+/// cancels the current push-to-talk hold.
 package struct AudioDevices: Equatable, Sendable {
     package struct Device: Equatable, Sendable {
         /// Tells devices apart: a port's UID on iOS, a device ID on the Mac.

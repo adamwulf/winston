@@ -548,28 +548,45 @@ struct PushToTalkModeTests {
         #expect(await eventually { harness.bed.recognizer.isCancelled })
     }
 
-    @Test func aChangeOfAudioDevicesLeavesPushToTalkAndTheSheetsDismissalStopsNothingMore() async throws {
-        let harness = Harness()
+    @Test func changingDevicesCancelsTheHoldAndKeepsPushToTalkReadyForTheNextPress() async throws {
+        let harness = Harness.withTwoBots()
+        try #require(await harness.startAndLoadChats())
         let model = harness.model
         await model.setPushToTalk(true)
-        #expect(model.voiceLoop.isPushToTalk)
-        model.voiceLoop.beginTalking()
-        try #require(await eventually { model.voiceLoop.hasRunningPipeline })
+        let loop = model.voiceLoop
+        harness.bed.audio.isVoicePresent = true
+        loop.beginTalking()
+        try #require(await eventually { loop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
+        let first = harness.bed.recognizer
+        first.hear("Partial", over: try #require(first.soundHeard), isFinal: true)
+        try #require(await eventually { loop.pushToTalkTranscript == "Partial" })
 
         // AirPods are taken out.
         harness.bed.reportRouteChange(isDeviceChange: true, from: airPods, to: VoiceTestBed.builtInDevices)
 
-        #expect(await eventually { !model.isVoiceMode })
-        #expect(!model.voiceLoop.isPushToTalk)
-        #expect(model.voiceLoop.state == .off)
-        let offs = model.voiceModeOffCount
+        try #require(await eventually { first.isCancelled })
+        #expect(model.isVoiceMode)
+        #expect(loop.isPushToTalk)
+        #expect(loop.canTalk)
+        #expect(!loop.isTalking)
+        #expect(!loop.hasRunningPipeline)
+        #expect(loop.pushToTalkTranscript == nil)
 
-        // Leaving voice mode closes the sheet, whose dismissal leaves push-to-talk: it has
-        // nothing left to leave, so it doesn't stop the loop again under its stop cue.
+        // Lifting the interrupted press must not send it. The next press starts fresh.
+        loop.endTalking()
+        loop.beginTalking()
+        try #require(await eventually { loop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
+        let second = harness.bed.recognizer
+        second.hear("Try again.", over: try #require(second.soundHeard), isFinal: true)
+        loop.endTalking()
+        #expect(await eventually {
+            harness.fake.requests.filter { if case .sendText = $0 { true } else { false } }
+                == [.sendText(chatID: 1, text: "🎙️ Try again.")]
+        })
+
         await model.setPushToTalk(false)
-
-        #expect(model.voiceModeOffCount == offs)
         #expect(!model.isVoiceMode)
+        #expect(loop.state == .off)
     }
 
     @Test func aHoldGoesToTheChatItWasSaidInWhenANotificationOpensAnotherBeforeItIsSent() async throws {

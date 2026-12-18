@@ -1564,9 +1564,10 @@ struct AudioDeviceChangeTests {
         #expect(bed.audio.engines.count == 2)
     }
 
-    @Test func withPushToTalkADeviceChangePlaysTheStopCueToo() async throws {
+    @Test func aDeviceChangeStopsOnlyThePushToTalkHoldAndPlaysTheStopCue() async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
         loop.beginTalking()
         try #require(await eventually { loop.hasRunningPipeline })
         try #require(await cuesPlayOut(on: bed))
@@ -1574,7 +1575,9 @@ struct AudioDeviceChangeTests {
 
         bed.reportRouteChange(isDeviceChange: true, from: builtIn, to: airPods)
 
-        #expect(await eventually { loop.state == .off })
+        #expect(await eventually { !loop.isTalking })
+        #expect(loop.state == .listening(partial: ""))
+        #expect(loop.canTalk)
         #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
         #expect(playedOneStopCue(on: bed, since: played))
     }
