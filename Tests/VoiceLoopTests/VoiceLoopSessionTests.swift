@@ -2462,17 +2462,17 @@ struct PushToTalkTests {
         let sent = UtteranceLog(loop)
         let held = try await press(loop, talkingOn: bed)
         let recognizer = bed.recognizer
-        recognizer.hear("Hello", over: held)
+        recognizer.hear("Hello", over: held, isFinal: true)
         try #require(await eventually { loop.state == .listening(partial: "Hello") })
-        try #require(await eventually { (recognizer.soundHeard?.upperBound ?? 0) > held.upperBound + 0.2 })
+        try #require(await eventually { (recognizer.soundHeard?.upperBound ?? 0) > held.upperBound + 0.5 })
 
-        // The microphone keeps talking. Finalize in silence, but keep the last word right up
-        // to the release and leave out anything the recognizer hears in that silence.
+        // The release should be 250 ms before the finalization target. Put words on either
+        // side of that boundary. Without the trailing silence both would be sent.
         recognizer.whenFinalizing = { through in
-            guard let last = recognizer.soundHeard?.upperBound else { return }
-            #expect(through.seconds - last >= 0.2)
-            recognizer.hear("Hello there.", over: held.lowerBound...last, isFinal: true)
-            recognizer.hear("Mhm.", over: (last + 0.1)...(last + 0.2), isFinal: true)
+            let release = through.seconds - 0.25
+            #expect((recognizer.soundHeard?.upperBound ?? 0) <= release)
+            recognizer.hear("there.", over: (release - 0.1)...(release - 0.01), isFinal: true)
+            recognizer.hear("Mhm.", over: (release + 0.01)...(release + 0.1), isFinal: true)
         }
         loop.endTalking()
 
