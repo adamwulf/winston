@@ -3,7 +3,7 @@ import Logging
 import LogSupport
 
 /// Plays push-to-talk replies, voice previews in settings, and the stop cue
-/// when a change of audio devices ends voice mode (`play(_:)`). Each preview gets
+/// when a change of audio devices ends recording. Each preview gets
 /// an engine of its own that plays straight to the speaker, through the same pitch shift as
 /// replies. On iOS it uses a playback session, so the silent switch doesn't mute it, and other
 /// apps' audio is turned down while it plays.
@@ -105,10 +105,10 @@ final class PreviewPlayer {
     }
 
     /// Plays `cue` once, as a preview at normal pitch, cutting off the preview playing. For the
-    /// stop cue when voice mode ends because the audio devices changed: the loop's own engine is
+    /// stop cue when recording ends because the audio devices changed: the loop's own engine is
     /// gone by then, and this one only plays, to whatever output is current.
-    func play(_ cue: SoundCue) throws {
-        let playback = try play(pitch: 1)
+    func play(_ cue: SoundCue, onEnded: @escaping @MainActor () -> Void) throws {
+        let playback = try play(pitch: 1) { _, _ in onEnded() }
         if let format = current?.output.format, let buffer = cue.buffer(in: format) {
             playback.receive(buffer)
         }

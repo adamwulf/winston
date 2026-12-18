@@ -467,7 +467,7 @@ In text mode, a long press on the mic button (or its Push to Talk accessibility 
 
 In this experiment, opening the sheet checks permissions and leaves the microphone free for Siri. Each press stops any reply and starts a fresh recording session. Wait for the rising taps before speaking. Without echo cancellation the microphone stays muted for another 0.3 s after the taps.
 
-If the audio input or output device changes during recording, Winston cancels the hold without sending it and plays the stop cue. The sheet stays open. Press again to record on the new device.
+If Winston detects an audio device change while you’re holding the button, it cancels the hold without sending it and plays the stop cue. The sheet stays open. Press again to record on the new device.
 
 Releasing stops the engine and returns the audio session immediately, so there are no falling taps. Audio still buffered by the device can be cut short. Winston appends 250 ms of silence to the captured audio to help the recognizer finish the last word. Only words starting in the recording count. Winston sends one 🎙️ message when the results end. If four seconds pass, the sheet closes, or another press starts sooner, Winston sends what it has so far. An empty hold sends nothing.
 

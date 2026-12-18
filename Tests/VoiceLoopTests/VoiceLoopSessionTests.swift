@@ -1580,6 +1580,19 @@ struct AudioDeviceChangeTests {
         #expect(loop.canTalk)
         #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
         #expect(playedOneStopCue(on: bed, since: played))
+
+        // A new hold must observe the new devices, including the Mac's default-device poll.
+        bed.audioDevices = airPods
+        loop.beginTalking()
+        try #require(await eventually { loop.hasRunningPipeline })
+        bed.audioDevices = builtIn
+        #if os(iOS)
+        bed.reportRouteChange(isDeviceChange: true, from: airPods, to: builtIn)
+        #endif
+        try #require(await eventually { !loop.isTalking })
+        #expect(loop.canTalk)
+        #expect(!loop.hasRunningPipeline)
+        #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
     }
 
     @Test func anOverrideThenADeviceArrivingBackToBackEndsVoiceMode() async throws {

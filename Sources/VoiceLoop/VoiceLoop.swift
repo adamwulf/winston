@@ -1386,7 +1386,7 @@ public final class VoiceLoop {
             #endif
             stopObservingRouteChanges()
             if state != .off {
-                Self.log.notice("voice mode stopped")
+                Self.log.notice(kind == .cancelHold ? "push-to-talk hold cancelled" : "voice mode stopped")
             }
             // Here, as this session ends, not in the task below, which may run after a new start.
             echo.voiceModeStopped()
@@ -2068,7 +2068,10 @@ public final class VoiceLoop {
         if playsSoundCues {
             logIfVoiceModeRuns(source: "previewEngineStopCue")
             do {
-                try previewPlayer.play(.listeningStopped)
+                try previewPlayer.play(.listeningStopped) { [weak self] in
+                    guard let self, self.isPushToTalk else { return }
+                    self.speakNextIfIdle()
+                }
             } catch {
                 Self.log.warning("the stop cue failed to play after the audio devices changed", error.logContext())
             }
@@ -2082,7 +2085,9 @@ public final class VoiceLoop {
     private func speakNextIfIdle(playbackRetries: Int = 3) {
         guard currentSpeech == nil, transcript.isEmpty, !isTalking, release == nil, !speechQueue.isEmpty else { return }
         if isPushToTalk && state != .off {
-            guard !repliesInterrupted, playbackRetry == nil, let text = speechQueue.first else { return }
+            // A device-change stop cue uses the same player. Its completion resumes the queue.
+            guard !previewPlayer.isPlaying, !repliesInterrupted, playbackRetry == nil,
+                  let text = speechQueue.first else { return }
             // Replies use playback only, so Siri can still use the microphone.
             do {
                 let playback = try previewPlayer.play(pitch: speechPitch, pausingOtherAudio: pausesOtherAudio) { [weak self] playback, completed in
