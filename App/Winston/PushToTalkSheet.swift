@@ -11,12 +11,7 @@ import WinstonCore
 /// bar puts voice mode in push-to-talk while this shows (`AppModel.setPushToTalk(_:)`);
 /// `VoiceLoop` does the rest.
 ///
-/// On iOS the hold is a UIKit recognizer that begins as the finger lands, and the hold starts
-/// from the touch's own timestamp (`VoiceLoop.beginTalking(pressedAt:)`). SwiftUI's
-/// `DragGesture(minimumDistance: 0)` reported a touch 85 to 101 ms after it landed (measured in
-/// a simulator replica of this sheet, not on a device), and the loop muted everything captured
-/// before it heard of the press, which cuts the first word when Adam starts talking as he
-/// presses.
+/// On iOS the hold starts on touch down, so the recording session can start right away.
 struct PushToTalkSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -96,7 +91,7 @@ struct PushToTalkSheet: View {
             .opacity(canTalk ? 1 : 0.4)
             .accessibilityElement()
             .accessibilityLabel("Talk")
-            .accessibilityValue(isTalking ? "Listening" : canTalk ? "" : notReadyStatus)
+            .accessibilityValue(isTalking ? recordingStatus : canTalk ? "" : notReadyStatus)
             .accessibilityHint(
                 isTalking ? "Activate to stop talking and send." : canTalk ? "Activate to start talking." : ""
             )
@@ -113,10 +108,13 @@ struct PushToTalkSheet: View {
             .disabled(!canTalk)
     }
 
-    /// Until the loop is listening a press would do nothing. A hold already under way stays
-    /// enabled, so the loop rebuilding its engine doesn't end it.
+    /// Keep the gesture enabled while recording starts, so even a short tap releases it.
     private var canTalk: Bool {
         model.voiceLoop.canTalk || model.voiceLoop.isTalking
+    }
+
+    private var recordingStatus: String {
+        model.voiceLoop.hasRunningPipeline ? "Listening…" : "Starting…"
     }
 
     private var status: String {
@@ -126,7 +124,7 @@ struct PushToTalkSheet: View {
         case .speaking: return "Speaking…"
         default: break
         }
-        if loop.isTalking { return "Listening…" }
+        if loop.isTalking { return recordingStatus }
         if loop.canTalk { return "Hold to talk" }
         return notReadyStatus
     }

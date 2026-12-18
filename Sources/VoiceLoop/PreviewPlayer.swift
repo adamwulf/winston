@@ -2,7 +2,7 @@
 import Logging
 import LogSupport
 
-/// Plays speech while the voice loop is off, for voice previews in settings, and the stop cue
+/// Plays push-to-talk replies, voice previews in settings, and the stop cue
 /// when a change of audio devices ends voice mode (`play(_:)`). Each preview gets
 /// an engine of its own that plays straight to the speaker, through the same pitch shift as
 /// replies. On iOS it uses a playback session, so the silent switch doesn't mute it, and other
@@ -22,6 +22,7 @@ final class PreviewPlayer {
         let engine: AVAudioEngine
         let output: SpeechOutput
         let playback: SpeechPlayback
+        let onEnded: (@MainActor (SpeechPlayback, Bool) -> Void)?
         /// End the preview if the engine stops on its own or the session is interrupted.
         let watchers: [Task<Void, Never>]
     }
@@ -42,7 +43,8 @@ final class PreviewPlayer {
     /// Starts a preview at `pitch` times the voice's own pitch (a `VoiceLoop.speechPitch`),
     /// cutting off the one playing, and returns the playback to
     /// feed its audio into. Throws when the engine or, on iOS, the audio session can't start.
-    func play(pitch: Float) throws -> SpeechPlayback {
+    /// `onEnded` tells the loop whether a push-to-talk reply played to completion.
+    func play(pitch: Float, onEnded: (@MainActor (SpeechPlayback, Bool) -> Void)? = nil) throws -> SpeechPlayback {
         stop()
         let engine = try environment.makeEngine()
         let output = try SpeechOutput(engine: engine)
@@ -94,7 +96,7 @@ final class PreviewPlayer {
         #else
         let watchers = [engineWatcher]
         #endif
-        current = Preview(engine: engine, output: output, playback: playback, watchers: watchers)
+        current = Preview(engine: engine, output: output, playback: playback, onEnded: onEnded, watchers: watchers)
         return playback
     }
 
@@ -110,7 +112,7 @@ final class PreviewPlayer {
     }
 
     /// Stops the preview playing, if there is one.
-    func stop() {
+    func stop(completed: Bool = false) {
         guard let current else { return }
         self.current = nil
         for watcher in current.watchers { watcher.cancel() }
@@ -118,12 +120,13 @@ final class PreviewPlayer {
         current.output.player.stop()
         current.engine.stop()
         VoiceLoop.deactivateAudioSession()
+        current.onEnded?(current.playback, completed)
     }
 
     private func finished(_ playback: SpeechPlayback) {
         // A preview that was cut off reports finishing too, when its player stops.
         guard current?.playback === playback else { return }
-        stop()
+        stop(completed: true)
     }
 
     /// The engine stopped itself because the audio hardware changed, or a call or Siri took

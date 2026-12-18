@@ -22,9 +22,8 @@ import UIKit
 /// `isAgentWorking` turns on (only with echo cancellation on), and whatever `play(_:)` is asked
 /// for.
 ///
-/// With `isPushToTalk` on, all of that keeps running, but the microphone is muted except while
-/// a button is held (`beginTalking()` to `endTalking()`), and what was said during the hold is
-/// sent once it is released, rather than at a pause.
+/// In push-to-talk, each hold gets its own recording session. Between holds, replies
+/// play through the playback-only preview player.
 @MainActor
 @Observable
 public final class VoiceLoop {
@@ -32,7 +31,7 @@ public final class VoiceLoop {
 
     public enum State: Sendable, Equatable {
         case off
-        /// Listening; `partial` is the live transcript of the current utterance (may be empty).
+        /// Listening (or ready for a push-to-talk press). `partial` is the live transcript of the current utterance (may be empty).
         case listening(partial: String)
         /// Speaking a reply. With echo cancellation, listening continues so the user can
         /// interrupt by talking; without it, only `stopSpeaking()` interrupts.
@@ -123,18 +122,8 @@ public final class VoiceLoop {
     /// interrupting. Raise it if the app's own voice leaks through echo cancellation. Without
     /// echo cancellation (if it couldn't start), speech never interrupts a reply.
     public var bargeInMinimumWords = 1
-    /// Push-to-talk: the microphone is muted except while the push-to-talk button is held, from
-    /// `beginTalking()` to `endTalking()`, and what was said during a hold is sent as one
-    /// utterance after the release, never at a pause. The engine and the recognizer run on as
-    /// in hands-free mode, fed silence of the same length while the microphone is muted, so a
-    /// press needs no start-up time, and the recognizer still reports a hold's last words after
-    /// the release. Replies are spoken as they come, except during a hold and until its
-    /// utterance is sent; a press stops the reply being spoken and drops the queue, and nothing
-    /// heard interrupts a reply.
-    ///
-    /// Turning it on drops the utterance in progress. Turning it off ends any hold and listens
-    /// hands-free again: what the hold heard so far is sent after a pause, as any utterance in
-    /// progress is.
+    /// In push-to-talk, `start()` checks permissions and waits for a press. Only a hold
+    /// runs the recording engine. Each release sends one utterance, even after a long pause.
     public var isPushToTalk = false {
         didSet {
             guard isPushToTalk != oldValue else { return }
@@ -143,12 +132,12 @@ public final class VoiceLoop {
     }
     /// Whether the push-to-talk button is held: from `beginTalking()` to `endTalking()`.
     public private(set) var isTalking = false
-    /// Whether `beginTalking()` would start a hold: push-to-talk is on, and the loop is
-    /// listening. Not while it is off, starting, or rebuilding its engine, when the start cue
-    /// couldn't play and what was said would be lost.
+    /// A press can start recording once the push-to-talk sheet has permission.
     public var canTalk: Bool {
-        isPushToTalk && hasRunningPipeline
+        isPushToTalk && state != .off
     }
+    /// A press can fail after the sheet opens, for example if Siri still has the microphone.
+    @ObservationIgnored public var onPushToTalkStartFailed: (@MainActor (any Error) -> Void)?
     /// An interrupted loop still displays its listening state while it waits for audio to return.
     public var hasRunningPipeline: Bool {
         access(keyPath: \.hasRunningPipeline)
@@ -249,7 +238,7 @@ public final class VoiceLoop {
     @ObservationIgnored public let utterances: AsyncStream<Utterance>
     @ObservationIgnored private let utteranceContinuation: AsyncStream<Utterance>.Continuation
 
-    /// The running engine and analyzer. Nil while off, while starting, and during a rebuild
+    /// The running engine and analyzer. Nil between holds, while off, while starting, during a rebuild
     /// or an interruption (when `state` is still `.listening`).
     @ObservationIgnored private var pipeline: Pipeline? {
         didSet {
@@ -262,8 +251,9 @@ public final class VoiceLoop {
     @ObservationIgnored private var closingPipeline: Pipeline?
     /// Already capturing input while the speech recognizer's asynchronous start finishes.
     @ObservationIgnored private var startingPipeline: Pipeline?
-    /// True while `start()` is running, so a second call doesn't start a second pipeline.
-    @ObservationIgnored private var isStarting = false
+    /// A release can overtake an asynchronous start. The next hold gets its own start.
+    @ObservationIgnored private var startingRun: Int?
+    private var isStarting: Bool { startingRun == runID }
     /// Bumped by every teardown (stop, rebuild, interruption), so a `start()` that one of
     /// them overtook gives up.
     @ObservationIgnored private var runID = 0
@@ -290,21 +280,17 @@ public final class VoiceLoop {
     /// a reply or a cue.
     @ObservationIgnored private let echo = EchoLog()
 
-    /// A push-to-talk hold that has been released, until its utterance is sent.
+    /// A press waiting for its engine to start.
+    @ObservationIgnored private var press: (pressed: UInt64?, received: UInt64)?
+
+    /// The engine is stopped. Only the last results from the recorded audio are outstanding.
     private struct Release {
-        /// When the button was released.
         let started: ContinuousClock.Instant
-        /// Where the hold ended on the analyzer's timeline, once the microphone tap has reached it.
-        var end: CMTime?
-        /// Asks the recognizer to finalize the audio through `end`.
-        var finalizing: Task<Void, Never>?
-        /// When the recognizer finished finalizing the audio through `end`.
-        var finalized: ContinuousClock.Instant?
-        /// The end of the latest result handled since the release, on the analyzer's timeline.
-        var heardThrough: CMTime?
+        let pipeline: Pipeline
+        let finalizing: Task<Void, Never>
+        let timeout: Task<Void, Never>
     }
 
-    /// The hold last released, until its utterance is sent. Nil otherwise.
     @ObservationIgnored private var release: Release?
 
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
@@ -372,7 +358,7 @@ public final class VoiceLoop {
 
     // MARK: - Public API
 
-    /// Starts listening. Asks for microphone and speech permission on first use. With a Kokoro
+    /// Starts listening, or gets ready for a push-to-talk press. Asks for microphone and speech permission on first use. With a Kokoro
     /// voice chosen, also loads its model, or tries again if that failed.
     ///
     /// Throws a `VoiceLoopError` when permission is missing or the speech model can't be
@@ -438,14 +424,23 @@ public final class VoiceLoop {
             echo.previewStoppedForVoiceMode()
         }
         stopPreviewPlayer()
-        isStarting = true
+        if isPushToTalk && !isTalking {
+            let run = runID
+            try await environment.requestPermissions()
+            guard run == runID else { return }
+            state = .listening(partial: "")
+            return
+        }
+        let run = runID
+        let startingHold = isTalking
+        startingRun = run
         // Removed by `tearDown(.stop)`, which a start that fails also ends in.
         observeInputMute()
         #if os(iOS)
         observeAudioSessionForLogs()
         #endif
         defer {
-            isStarting = false
+            if startingRun == run { startingRun = nil }
             // speak() queues while starting; if stop() came meanwhile, those replies are stale.
             // They are kept while a resume is still pending.
             if state == .off && !resumeAfterInterruption {
@@ -454,12 +449,14 @@ public final class VoiceLoop {
             // What the echo log noted during the start, now that it is done.
             echo.flush()
         }
-        let run = runID
         do {
             try await startPipeline(run: run)
         } catch {
             // A start that stop() or an interruption overtook leaves the state to them.
-            guard run == runID else { throw error }
+            guard run == runID else {
+                if startingHold { return }
+                throw error
+            }
             let queued = speechQueue
             tearDown(.stop)
             if isForegroundRetry {
@@ -473,10 +470,15 @@ public final class VoiceLoop {
 
     /// The body of `start()`. Returns quietly if `runID` moves on while it waits.
     private func startPipeline(run: Int) async throws {
-        try await environment.requestPermissions()
-        guard run == runID else { return }
+        if !isPushToTalk {
+            try await environment.requestPermissions()
+            guard run == runID else { return }
+        }
         let recognizer = try await environment.makeRecognizer()
-        guard run == runID else { return }
+        guard run == runID else {
+            await recognizer.cancel()
+            return
+        }
         #if os(iOS)
         if shortcutCanCapture?() == false { throw ShortcutSceneUnavailable() }
         #endif
@@ -495,10 +497,12 @@ public final class VoiceLoop {
             if shortcutCanCapture?() == false { throw ShortcutSceneUnavailable() }
             #endif
         } catch {
-            startingPipeline?.tearDown()
-            startingPipeline = nil
+            if run == runID {
+                startingPipeline?.tearDown()
+                startingPipeline = nil
+                Self.deactivateAudioSession()
+            }
             await recognizer.cancel()
-            if run == runID { Self.deactivateAudioSession() }
             throw error
         }
         guard run == runID else {
@@ -558,10 +562,10 @@ public final class VoiceLoop {
             named: .AVAudioEngineConfigurationChange,
             object: pipeline.engine
         )
+        pipeline.listener = Task { [weak self] in
+            await self?.listen(to: recognizer, in: pipeline)
+        }
         pipeline.tasks = [
-            Task { [weak self] in
-                await self?.listen(to: recognizer, in: pipeline)
-            },
             Task { [weak self] in
                 while true {
                     do {
@@ -618,11 +622,11 @@ public final class VoiceLoop {
             engineStopped(pipeline, source: "startCheck")
             startCheck = self.pipeline === pipeline ? "restarted" : state == .off ? "stopped" : "replaced"
         }
-        // Adam can talk now, also after a rebuild or an interruption. Does nothing if the engine
-        // is being rebuilt; the rebuild's start plays it. With push-to-talk, he can talk only
-        // once he presses, which plays it then, and while muted only once he unmutes. It waits
-        // for the new engine's output to settle (see `startCueDelay`).
-        if !isPushToTalk && !isInputMuted {
+        // Wait for the new engine's output to settle in hands-free mode.
+        if let press, self.pipeline === pipeline {
+            self.press = nil
+            openMicrophone(pressed: press.pressed, received: press.received)
+        } else if !isPushToTalk && !isInputMuted {
             play(.listeningStarted, leadIn: Self.startCueDelay / .seconds(1))
         }
         // Replies carried over a rebuild, or queued while starting. Does nothing if the engine
@@ -701,31 +705,23 @@ public final class VoiceLoop {
         tearDown(.stop)
     }
 
-    /// Push-to-talk's button is pressed: unmutes the microphone and plays the start cue. Like a
-    /// barge-in, it stops the reply being spoken and drops the queued ones. Without echo
-    /// cancellation, the microphone stays muted until the start cue has played, so the cue
-    /// isn't heard as speech.
-    ///
-    /// Pressed again before the last hold's utterance was sent, it carries that utterance on
-    /// rather than sending it early, so none of its words still to be reported are lost: both
-    /// holds are sent as one utterance after this one is released. Does nothing unless
-    /// `canTalk`, or while the button is already held.
-    ///
-    /// `pressedAt` is when the finger landed, in seconds of uptime (`UITouch.timestamp`): the
-    /// hold begins then, not when the press reaches the loop, so the time the gesture and the
-    /// main thread took to deliver it isn't cut off the first word. Audio the microphone tap has
-    /// already muted can't be had back, so the sooner the press arrives the better. Nil, for a
-    /// press with no touch such as VoiceOver's, begins the hold once any reply has been stopped.
-    /// Without echo cancellation the start cue's wait (above) applies either way. Nothing from
-    /// before the touch is ever kept.
+    /// Stops any reply and starts a new recording for this press. `pressedAt` is the
+    /// touch's timestamp in seconds of uptime, when available.
     public func beginTalking(pressedAt: TimeInterval? = nil) {
         guard canTalk, !isTalking else { return }
-        let received = TimelineClock.now()
-        let audioAtReceipt = pipeline?.fedAudio.time ?? .zero
-        let pressed = pressedAt.map(Self.hostTime(forUptime:))
+        press = (pressedAt.map(Self.hostTime(forUptime:)), TimelineClock.now())
         isTalking = true
         speechQueue.removeAll()
         silence(consumingEcho: true, reason: "pushToTalk")
+        yieldHeldUtterance(trigger: "nextPress")
+        startInTask { [weak self] error in
+            Self.log.error("starting push-to-talk failed", error.logContext())
+            self?.onPushToTalkStartFailed?(error)
+        }
+    }
+
+    /// With no echo cancellation, keep the start cue out of the recording.
+    private func openMicrophone(pressed: UInt64?, received: UInt64) {
         let now = TimelineClock.now()
         var cueWait: UInt64?
         if play(.listeningStarted), pipeline?.hasVoiceProcessing == false {
@@ -734,27 +730,11 @@ public final class VoiceLoop {
             cueWait = AVAudioTime.hostTime(forSeconds: wait)
         }
         let start = Self.holdStart(pressedAt: pressed, now: now, cueWait: cueWait)
-        // Taps that waited for the reply stopped above follow the start cue, not delay it.
-        updateWorkingCue()
-        // Read before the gate opens: everything fed so far was muted, but once it opens the tap
-        // can feed the hold's first audio, which starts at the touch, before the next line.
-        let fedBeforeHold = pipeline?.fedAudio.time ?? .zero
         microphoneGate.open(at: start)
-        if release != nil {
-            endRelease()
-            transcript.open()
-        } else {
-            // Words from before the press, such as late results for earlier audio, aren't
-            // part of it.
-            transcript.discard()
-            transcript.consume(through: fedBeforeHold)
-            transcript.open()
-            pauseDetector.reset()
-        }
         pipeline?.timeline.talkStarted(
             pressedAt: pressed,
             receivedAt: received,
-            audioAtReceipt: audioAtReceipt,
+            audioAtReceipt: .zero,
             holdStart: start
         )
         updateListeningState()
@@ -777,29 +757,14 @@ public final class VoiceLoop {
         AVAudioTime.hostTime(forSeconds: max(0, uptime))
     }
 
-    /// Push-to-talk's button is released: mutes the microphone at once and plays the stop cue,
-    /// and asks the recognizer to finalize the audio through the release
-    /// (`Recognizer.finalize(through:)`). What the hold heard is sent once the recognizer has
-    /// reported it all, that is once a result reaching the release has been read and nothing in
-    /// the transcript is still volatile; or `finalizeGrace` after finalizing returned, for when
-    /// nothing more comes; or `releaseTimeout` after the release, whichever comes first. Until
-    /// then, results are kept or dropped by their audio time, inside the hold or not, never by
-    /// when they arrive, so the held words it reports after the release still count. If the loop
-    /// stops or rebuilds its engine meanwhile, what has been heard is sent then. Nothing is sent
-    /// if nothing was heard. Does nothing unless the button is held.
+    /// Give back the microphone immediately, even during startup or an interruption.
+    /// The recognizer finishes with just the audio already captured.
     public func endTalking() {
         guard isTalking else { return }
-        isTalking = false
         microphoneGate.close(at: TimelineClock.now())
-        play(.listeningStopped)
         pipeline?.timeline.talkEnded()
-        if pipeline != nil {
-            release = Release(started: .now)
-        } else {
-            // Released while the engine was being built or rebuilt, which has heard nothing.
-            transcript.close(at: transcript.consumedThrough)
-        }
-        updateListeningState()
+        tearDown(.release)
+        speakNextIfIdle()
     }
 
     /// The app's mute button: mutes the microphone, or unmutes it if muted, the same way as a
@@ -1111,9 +1076,9 @@ public final class VoiceLoop {
     private func listen(to recognizer: any Recognizer, in pipeline: Pipeline) async {
         do {
             for try await piece in recognizer.results {
-                // Results can still arrive after a teardown; they belong to the old session.
-                guard self.pipeline === pipeline else { return }
-                handle(piece)
+                // After release, drain the results for just this hold.
+                guard self.pipeline === pipeline || release?.pipeline === pipeline else { return }
+                apply(piece)
             }
         } catch {
             // Falls through: an error ends the results just like the stream finishing.
@@ -1124,23 +1089,12 @@ public final class VoiceLoop {
                 Self.log.debug("transcriber results ended after teardown", error.logContext())
             }
         }
-        // The results ended while this pipeline is still running, so nothing more can be heard.
-        if self.pipeline === pipeline {
+        if release?.pipeline === pipeline {
+            sendHeldUtterance(trigger: "finalized")
+        } else if self.pipeline === pipeline {
+            // Unexpected end while listening.
             tearDown(.stop)
         }
-    }
-
-    private func handle(_ piece: TranscriptPiece) {
-        guard isPushToTalk else {
-            apply(piece)
-            return
-        }
-        noteHoldEnd()
-        if let release {
-            self.release?.heardThrough = max(release.heardThrough ?? piece.range.end, piece.range.end)
-        }
-        apply(piece)
-        sendHeldUtteranceIfReported()
     }
 
     /// Adds a result to the transcript, interrupting a reply if it is a barge-in.
@@ -1213,16 +1167,8 @@ public final class VoiceLoop {
         if pipeline?.voiceActivity.takeHeardVoice() == true {
             pauseDetector.heardVoice(at: .now)
         }
-        if isPushToTalk {
-            // A hold is sent once released and reported, never at a pause.
-            noteHoldEnd()
-            if let release, let finalized = release.finalized, finalized.duration(to: .now) >= Self.finalizeGrace {
-                sendHeldUtterance(trigger: "finalized")
-            } else if let release, release.started.duration(to: .now) >= Self.releaseTimeout {
-                sendHeldUtterance(trigger: "timeout")
-            }
-            return
-        }
+        // A hold is sent once released, never at a pause.
+        guard !isPushToTalk else { return }
         guard pauseDetector.isComplete(at: .now) else { return }
         yieldUtterance()
         pauseDetector.reset()
@@ -1235,7 +1181,7 @@ public final class VoiceLoop {
         let words = transcript.wordCount
         let utterance = transcript.take()
         guard !utterance.text.isEmpty, utterance.text != "." else { return }
-        pipeline?.timeline.utteranceSent(
+        (pipeline ?? self.release?.pipeline)?.timeline.utteranceSent(
             words: words,
             lastVoice: pauseDetector.lastVoice,
             lastChange: pauseDetector.lastChange,
@@ -1252,7 +1198,7 @@ public final class VoiceLoop {
     }
 
     private func updateListeningState() {
-        guard pipeline != nil else { return }
+        guard pipeline != nil || (isPushToTalk && state != .off) else { return }
         state = currentSpeech == nil ? .listening(partial: transcript.text) : .speaking
     }
 
@@ -1264,95 +1210,64 @@ public final class VoiceLoop {
     /// then even if finalizing fails.
     private static let releaseTimeout: Duration = .seconds(4)
 
-    /// How long after finalizing returned a released hold waits for its results to be reported,
-    /// before it is sent with what has been heard. Finalizing publishes its results before it
-    /// returns, but the listening task may read them later; this is the fallback for when no
-    /// result reaching the release comes, or the volatile text never turns final.
-    private static let finalizeGrace: Duration = .milliseconds(500)
-
     private func pushToTalkChanged() {
         Self.log.notice("push to talk changed", ["on": isPushToTalk])
         microphoneGate.setEnabled(isPushToTalk)
-        isTalking = false
-        endRelease()
-        if isPushToTalk {
-            // Nothing said before is sent, and nothing more is kept until a hold.
-            let fed = pipeline?.fedAudio.time ?? .zero
-            transcript.discard()
-            transcript.consume(through: fed)
-            transcript.close(at: fed)
-            pauseDetector.reset()
-        } else {
-            transcript.open()
+        if isPushToTalk && (state != .off || isStarting) {
+            // Entering push-to-talk from hands-free must give up the microphone too.
+            tearDown(.stop)
+            state = .listening(partial: "")
+        } else if !isPushToTalk && state != .off && pipeline == nil {
+            tearDown(.stop)
         }
-        updateListeningState()
-        speakNextIfIdle()
+        isTalking = false
+        press = nil
     }
 
-    /// Once the microphone tap has reached the released hold's end: closes the transcript there,
-    /// so only words from inside the hold are kept, and asks the recognizer to finalize the audio
-    /// through it.
-    private func noteHoldEnd() {
-        guard var release, release.end == nil, let end = microphoneGate.takeHeldThrough() else { return }
-        release.end = end
-        transcript.close(at: end)
-        if let recognizer = pipeline?.recognizer {
-            release.finalizing = Task { [weak self] in
-                do {
-                    try await recognizer.finalize(through: end)
-                } catch {
-                    // The release waits for a final result or `releaseTimeout` instead.
-                    if !Task.isCancelled {
-                        Self.log.warning("finalizing a push-to-talk hold failed", error.logContext())
-                    }
-                    return
-                }
+    /// The tap is gone and its input stream is closed. Let the listener read all the way
+    /// through the final result, with a timeout if the recognizer stalls.
+    private func finishRecording(_ pipeline: Pipeline, recognizer: any Recognizer) {
+        transcript.close(at: pipeline.fedAudio.time)
+        let finalizing = Task { [weak self] in
+            do {
+                try await recognizer.finish()
+            } catch {
                 guard !Task.isCancelled else { return }
-                // Its results may not have been read yet: they send it when they are, or the
-                // pause check does after `finalizeGrace`.
-                self?.release?.finalized = .now
-                self?.sendHeldUtteranceIfReported()
+                Self.log.warning("finishing push-to-talk failed", error.logContext())
+                self?.sendHeldUtterance(trigger: "failed")
             }
         }
-        self.release = release
+        let timeout = Task { [weak self] in
+            do {
+                try await Task.sleep(for: Self.releaseTimeout)
+            } catch {
+                return
+            }
+            self?.sendHeldUtterance(trigger: "timeout")
+        }
+        release = Release(started: .now, pipeline: pipeline, finalizing: finalizing, timeout: timeout)
     }
 
-    /// Sends the released hold's utterance if the recognizer has reported all of it: a result
-    /// reaching the hold's end has been read, and nothing in the transcript is still volatile.
-    /// Results come in the order of their audio, so every final result for the hold has been
-    /// read by then, however late it came.
-    private func sendHeldUtteranceIfReported() {
-        guard let release, let end = release.end, let heard = release.heardThrough,
-              heard >= end, !transcript.hasVolatileText else { return }
-        sendHeldUtterance(trigger: "reported")
-    }
-
-    /// Sends what the released hold heard, if anything, and listens on: a reply waiting for it
-    /// can play. `trigger` says what decided it, for the timeline log.
     private func sendHeldUtterance(trigger: String) {
         yieldHeldUtterance(trigger: trigger)
-        pauseDetector.reset()
         updateListeningState()
         speakNextIfIdle()
     }
 
-    /// Sends what the released hold heard, if anything, and keeps nothing more until the next
-    /// hold: what the recognizer reports later for the hold's audio is dropped, as for any
-    /// utterance sent. Nothing else: `tearDown` uses it too.
+    /// A new press or closing the sheet sends what has been heard so far. Results from
+    /// this recording can never reach the next hold's fresh timeline.
     private func yieldHeldUtterance(trigger: String) {
         guard let release else { return }
-        endRelease()
+        release.timeout.cancel()
+        release.finalizing.cancel()
+        release.pipeline.listener?.cancel()
+        if let recognizer = release.pipeline.recognizer {
+            Task { await recognizer.cancel() }
+        }
         yieldUtterance(release: (release.started, trigger))
-        // Timed out before the tap reached the end: everything fed so far was the hold's.
-        let end = release.end ?? pipeline?.fedAudio.time ?? .zero
-        transcript.consume(through: end)
-        transcript.close(at: end)
-    }
-
-    /// Forgets the released hold, if any, and stops finalizing it.
-    private func endRelease() {
-        release?.finalizing?.cancel()
-        release = nil
+        self.release = nil
+        transcript = Transcript()
+        pauseDetector.reset()
     }
 
     private enum Teardown {
@@ -1360,6 +1275,8 @@ public final class VoiceLoop {
         /// pending after an interruption, and `state` is `.off`. If the engine is running, it
         /// plays the stop cue first, and the session is deactivated after that.
         case stop
+        /// Stop recording and deactivate, keeping queued replies and the last results.
+        case release
         /// The engine is about to be rebuilt: the queue is kept, with the message that was cut
         /// off back at the front, and `state` stays `.listening(partial: "")`. The iOS session
         /// stays active, because a backgrounded app may not be allowed to activate a recording
@@ -1385,18 +1302,15 @@ public final class VoiceLoop {
         shiftedReplyWasCutOff = false
         if kind == .stop {
             speechQueue.removeAll()
-            // A hold ends with voice mode. Through a rebuild it carries on.
+            yieldHeldUtterance(trigger: "teardown")
+        }
+        if kind != .rebuild {
             isTalking = false
+            press = nil
             microphoneGate.endHold()
         }
-        // Adam let go meaning to send it, so a released hold's utterance is sent with what has
-        // been heard so far. A hold still held goes with the transcript, as an utterance in
-        // progress does.
-        yieldHeldUtterance(trigger: "teardown")
-        transcript = Transcript()
-        if isPushToTalk && !isTalking {
-            // Nothing is kept until the next hold.
-            transcript.close(at: .zero)
+        if kind != .release {
+            transcript = Transcript()
         }
         pauseDetector.reset()
         // A cue cut off here isn't played again; the next start plays its own.
@@ -1406,7 +1320,7 @@ public final class VoiceLoop {
         if let pipeline {
             self.pipeline = nil
             // No stop cue for a rebuild, for an engine that has stopped (an interruption, or one
-            // that keeps stopping), with push-to-talk, where it marks a release, or for a change
+            // that keeps stopping), with push-to-talk, or for a change
             // of devices, which plays it on an engine of its own.
             if kind == .stop && playingStopCue && playsSoundCues && pipeline.engine.isRunning && !isPushToTalk {
                 close(pipeline)
@@ -1416,11 +1330,16 @@ public final class VoiceLoop {
             // What its tap recorded since the last 100 ms poll, now that the tap is gone (both
             // paths remove it).
             pipeline.timeline.writeRecorded()
-            if let recognizer = pipeline.recognizer {
-                Task { await recognizer.cancel() }
+            if kind == .release, let recognizer = pipeline.recognizer {
+                finishRecording(pipeline, recognizer: recognizer)
+            } else {
+                pipeline.listener?.cancel()
+                if let recognizer = pipeline.recognizer {
+                    Task { await recognizer.cancel() }
+                }
             }
         }
-        if kind == .stop {
+        if kind != .rebuild {
             // Also covers a failed restart, whose session was kept active across the rebuild.
             // A pipeline playing the stop cue deactivates it when it's done.
             if closingPipeline == nil {
@@ -1439,7 +1358,7 @@ public final class VoiceLoop {
             // Here, as this session ends, not in the task below, which may run after a new start.
             echo.voiceModeStopped()
         }
-        state = kind == .stop ? .off : .listening(partial: "")
+        state = kind == .stop ? .off : .listening(partial: transcript.text)
         if let endedPipeline {
             // Once the caller is done too, so writing never delays what follows a teardown,
             // such as the stop cue after the devices changed. The log keeps what it needs.
@@ -2093,8 +2012,28 @@ public final class VoiceLoop {
     /// Starts the next reply in the queue, unless one is playing, an utterance is in progress, or
     /// a push-to-talk hold is held or not yet sent.
     private func speakNextIfIdle() {
-        guard let pipeline, pipeline.engine.isRunning, currentSpeech == nil, transcript.isEmpty,
-              !isTalking, release == nil, !speechQueue.isEmpty else { return }
+        guard currentSpeech == nil, transcript.isEmpty, !isTalking, release == nil, !speechQueue.isEmpty else { return }
+        if isPushToTalk && state != .off {
+            // Replies use playback only, so Siri can still use the microphone.
+            do {
+                let playback = try previewPlayer.play(pitch: speechPitch) { [weak self] playback, completed in
+                    guard let self, self.currentSpeech === playback else { return }
+                    if completed {
+                        self.speechFinished(playback)
+                    } else {
+                        self.stopSpeaking()
+                    }
+                }
+                currentSpeech = playback
+                state = .speaking
+                synthesize(speechQueue.removeFirst(), into: playback)
+            } catch {
+                Self.log.error("push-to-talk reply failed to start", error.logContext())
+                speechQueue.removeAll()
+            }
+            return
+        }
+        guard let pipeline, pipeline.engine.isRunning else { return }
         let text = speechQueue.removeFirst()
         // For the echo log, before a working cue among them is cut off. A copy, not a new array.
         let cuesUnfinished = unfinishedCues
@@ -2282,6 +2221,8 @@ public final class VoiceLoop {
         if let pipeline {
             pipeline.speech.player.stop()
             pipeline.timeline.speechStopped(outputLatency: pipeline.engine.outputNode.presentationLatency)
+        } else {
+            previewPlayer.stop()
         }
         if consumingEcho {
             consumeEcho()

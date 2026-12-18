@@ -255,8 +255,8 @@ private struct LiveRecognizer: Recognizer {
         try await analyzer.start(inputSequence: inputs)
     }
 
-    func finalize(through time: CMTime) async throws {
-        try await analyzer.finalize(through: time)
+    func finish() async throws {
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
     }
 
     func cancel() async {

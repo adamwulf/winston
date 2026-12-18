@@ -502,19 +502,18 @@ struct PushToTalkModeTests {
         #expect(model.isVoiceMode)
         #expect(model.voiceLoop.isPushToTalk)
         #expect(model.voiceLoop.state == .listening(partial: ""))
-        // Heard without a hold: not sent.
-        #expect(await eventually { harness.bed.recognizer.heardFrames > 16_000 })
-        harness.bed.recognizer.hear("Not this.", over: 0...0.5, isFinal: true)
-        try await settle()
+        #expect(harness.bed.audio.engines.isEmpty)
+        #expect(harness.bed.recognizers.isEmpty)
         #expect(harness.fake.requests.count == requestsBefore)
         harness.bed.audio.isVoicePresent = true
         model.voiceLoop.beginTalking()
-        #expect(await eventually { harness.bed.recognizer.soundHeard != nil })
+        try #require(await eventually { model.voiceLoop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
         let held = try #require(harness.bed.recognizer.soundHeard)
         harness.bed.recognizer.hear("Mark that read.", over: held, isFinal: true)
         try await settle()
         #expect(harness.fake.requests.count == requestsBefore)
         model.voiceLoop.endTalking()
+        #expect(harness.bed.audio.engines.last?.isRunning == false)
 
         #expect(await eventually {
             harness.fake.requests.last == .sendText(chatID: 1, text: "🎙️ Mark that read.")
@@ -534,6 +533,8 @@ struct PushToTalkModeTests {
         let model = harness.model
         await model.setPushToTalk(true)
         #expect(model.voiceLoop.isPushToTalk)
+        model.voiceLoop.beginTalking()
+        try #require(await eventually { model.voiceLoop.hasRunningPipeline })
 
         // AirPods are taken out.
         harness.bed.reportRouteChange(isDeviceChange: true, from: airPods, to: VoiceTestBed.builtInDevices)
@@ -557,10 +558,9 @@ struct PushToTalkModeTests {
         let model = harness.model
         #expect(model.currentChat?.id == ChatID(1))
         await model.setPushToTalk(true)
-        #expect(await eventually { harness.bed.recognizer.heardFrames > 16_000 })
         harness.bed.audio.isVoicePresent = true
         model.voiceLoop.beginTalking()
-        #expect(await eventually { harness.bed.recognizer.soundHeard != nil })
+        try #require(await eventually { model.voiceLoop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
         let held = try #require(harness.bed.recognizer.soundHeard)
         harness.bed.recognizer.hear("Mark that read.", over: held, isFinal: true)
         // The recognizer is slow to finalize, so the release is still waiting...
@@ -609,6 +609,21 @@ struct PushToTalkModeTests {
         #expect(await eventually { model.voiceLoop.state == .speaking })
         #expect(await eventually { model.voiceLoop.state == .listening(partial: "") })
         #expect(harness.bed.audio.playedFrames > 0)
+        #expect(harness.bed.recognizers.isEmpty)
+        #expect(harness.bed.audio.engines.allSatisfy { !$0.isRunning })
+    }
+
+    @Test func aFailedPressLeavesPushToTalkAndReportsTheError() async throws {
+        let harness = Harness()
+        let model = harness.model
+        await model.setPushToTalk(true)
+        harness.bed.recognizerStartError = VoiceLoopError.speechModelUnavailable
+        model.voiceLoop.beginTalking()
+
+        #expect(await eventually { !model.isVoiceMode })
+        #expect(!model.voiceLoop.isPushToTalk)
+        #expect(model.errorMessage == userMessage(for: VoiceLoopError.speechModelUnavailable))
+        #expect(harness.bed.audio.engines.last?.isRunning == false)
     }
 
     @Test func aFailedStartLeavesPushToTalkOffAndSaysWhy() async throws {
