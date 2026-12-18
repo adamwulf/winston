@@ -259,8 +259,8 @@ final class Pipeline {
     }
 }
 
-/// The analyzer's timeline position: the audio fed to it so far, in its format. The timeline
-/// starts at 0 and each `AnalyzerInput(buffer:)` follows straight on from the previous one.
+/// The end of the microphone audio on the analyzer's timeline, starting at 0. Only buffers
+/// from the tap advance the clock, so it stops before any silence appended at release.
 /// Written on the audio thread, read on the main actor.
 final class FedAudioClock: Sendable {
     let sampleRate: Double

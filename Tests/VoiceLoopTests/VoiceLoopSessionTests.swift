@@ -2548,7 +2548,7 @@ struct PushToTalkTests {
 
         bed.recognizer.hear("Hello there.", over: held, isFinal: true)
         #expect(await eventually { loop.state == .listening(partial: "Hello there.") })
-        // As it finalizes, the recognizer reports a word from the silence after the release.
+        // As it finalizes, the recognizer reports a word timed beyond the end of the input.
         let recognizer = bed.recognizer
         recognizer.whenFinalizing = { through in
             recognizer.hear("Mhm.", over: (through.seconds + 0.1)...(through.seconds + 0.5), isFinal: true)
