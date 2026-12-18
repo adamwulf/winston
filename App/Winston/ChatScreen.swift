@@ -169,9 +169,7 @@ struct ChatScreen: View {
         let typingChats = model.typingChats
         Picker("Bot", selection: $model.selectedChatID) {
             ForEach(model.chats) { chat in
-                let isTyping = typingChats.contains(chat.id)
-                Text(chat.title + (isTyping ? " 🟢" : " 🟡"))
-                    .accessibilityLabel(isTyping ? Text("\(chat.title), typing") : Text("\(chat.title), no typing activity"))
+                ChatTitle(chat: chat, typingChats: typingChats).label
                     .tag(Optional(chat.id))
             }
         }
@@ -223,6 +221,13 @@ struct ChatScreen: View {
         } set: { isShowing in
             if !isShowing { model.errorMessage = nil }
         }
+    }
+}
+
+extension ChatTitle {
+    var label: Text {
+        Text(text)
+            .accessibilityLabel(isTyping ? Text("\(name), typing") : Text("\(name), no typing activity"))
     }
 }
 

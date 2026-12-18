@@ -42,6 +42,19 @@ private struct ClosedChat: Codable {
     var newestReply: MessageID
 }
 
+/// The chat picker's title, also shown while push-to-talk covers the picker.
+public struct ChatTitle {
+    public let name: String
+    public let isTyping: Bool
+
+    public init(chat: BotChat, typingChats: Set<ChatID>) {
+        name = chat.title
+        isTyping = typingChats.contains(chat.id)
+    }
+
+    public var text: String { name + (isTyping ? " 🟢" : " 🟡") }
+}
+
 /// Owns all app state: the Telegram session, the bot chats and their messages, and the voice loop.
 @MainActor
 @Observable
@@ -915,6 +928,13 @@ public final class AppModel {
 
     public var currentChat: BotChat? {
         chats.first { $0.id == selectedChatID }
+    }
+
+    /// Once push-to-talk starts, follow the recipient even if a notification changes the selection.
+    public var pushToTalkTitle: ChatTitle? {
+        let id = voiceLoop.isPushToTalk ? pushToTalkChat : selectedChatID
+        guard let chat = chats.first(where: { $0.id == id }) else { return nil }
+        return ChatTitle(chat: chat, typingChats: typingChats)
     }
 
     public var currentMessages: [ChatMessage] {
