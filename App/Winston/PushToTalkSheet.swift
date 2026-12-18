@@ -7,7 +7,7 @@ import WinstonCore
 
 /// Push-to-talk, opened by a long press on the mic button: one big button that listens while
 /// it is held, with a line under it saying what is going on. A hold anywhere below a strip at
-/// the top holds the button; the strip keeps Close and room to pull the sheet down. The bottom
+/// the top holds the button; the strip keeps the chat title, Close and room to pull down. The bottom
 /// bar puts voice mode in push-to-talk while this shows (`AppModel.setPushToTalk(_:)`);
 /// `VoiceLoop` does the rest.
 ///
@@ -26,11 +26,22 @@ struct PushToTalkSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button("Close") {
-                dismiss()
+            HStack {
+                if let title = model.pushToTalkTitle {
+                    title.label
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Spacer()
+                Button("Close") {
+                    dismiss()
+                }
+                .fixedSize()
             }
             .padding()
-            .frame(maxWidth: .infinity, minHeight: Self.pullDownStripHeight, alignment: .topTrailing)
+            .frame(minHeight: Self.pullDownStripHeight, alignment: .top)
             holdArea
         }
         #if os(macOS)

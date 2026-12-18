@@ -490,6 +490,26 @@ struct VoiceModeTests {
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct PushToTalkModeTests {
+    @Test func sheetTitleFollowsTheReceivingBotsTypingActivity() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        model.selectedChatID = ChatID(2)
+        await model.setPushToTalk(true)
+
+        #expect(model.pushToTalkTitle?.text == "Laptop 🟡")
+        harness.fake.setTyping(true, in: 1)
+        #expect(await eventually { model.typingChats.contains(ChatID(1)) })
+        #expect(model.pushToTalkTitle?.text == "Laptop 🟡")
+
+        harness.fake.setTyping(true, in: 2)
+        #expect(await eventually { model.pushToTalkTitle?.text == "Laptop 🟢" })
+        model.selectedChatID = ChatID(1)
+        harness.fake.setTyping(false, in: 2)
+        #expect(await eventually { model.pushToTalkTitle?.text == "Laptop 🟡" })
+        await model.setPushToTalk(false)
+    }
+
     @Test func whatIsSaidWhileHeldIsSentAfterTheReleaseAndLeavingReturnsToTextMode() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
