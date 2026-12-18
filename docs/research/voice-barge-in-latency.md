@@ -448,7 +448,7 @@ label, a category, the message and the metadata[^35].
 
 ### What was added
 
-The push-to-talk experiment changes the timeline below. Each press starts a new recording with zero audio at receipt. On release the engine stops immediately. The finalized trigger now means the results stream ended. A new press, a failure, a timeout or closing the sheet can send the partial transcript sooner.
+The push-to-talk experiment supersedes the hold entries below. Each press starts with zero audio at receipt. The release triggers are now `finalized` (the results stream ended), `failed` (finishing failed), `nextPress`, `timeout` and `teardown` (the sheet closed). Replies play outside the recording engine and produce none of its speech timeline events.
 
 Built after this research, as step 1 of the implementation steps, and
 described here as built. The differences from the first draft of this section

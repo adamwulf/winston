@@ -263,6 +263,8 @@ public final class VoiceLoop {
     @ObservationIgnored private var resumeAfterInterruption = false
     /// An interrupted push-to-talk reply resumes on the playback-only player.
     @ObservationIgnored private var repliesInterrupted = false
+    /// Only one retry for the head of the queue, even when more replies arrive.
+    @ObservationIgnored private var playbackRetry: Task<Void, Never>?
     #if os(iOS)
     /// During the first Siri capture the foreground caller owns retries, including any restart
     /// after an interruption. Once listening, normal interruption handling takes over.
@@ -1670,13 +1672,16 @@ public final class VoiceLoop {
             case .began:
                 guard state != .off else { return }
                 repliesInterrupted = true
+                cancelPlaybackRetry()
                 previewPlayer.stop()
             case .ended(let shouldResume):
-                guard repliesInterrupted else { return }
-                repliesInterrupted = false
+                // A foreground attempt may have exhausted its retries before Siri let go.
                 if shouldResume {
+                    repliesInterrupted = false
+                    cancelPlaybackRetry()
                     speakNextIfIdle()
-                } else {
+                } else if repliesInterrupted {
+                    repliesInterrupted = false
                     speechQueue.removeAll()
                 }
             case nil:
@@ -2046,7 +2051,7 @@ public final class VoiceLoop {
     private func speakNextIfIdle(playbackRetries: Int = 3) {
         guard currentSpeech == nil, transcript.isEmpty, !isTalking, release == nil, !speechQueue.isEmpty else { return }
         if isPushToTalk && state != .off {
-            guard !repliesInterrupted, let text = speechQueue.first else { return }
+            guard !repliesInterrupted, playbackRetry == nil, let text = speechQueue.first else { return }
             // Replies use playback only, so Siri can still use the microphone.
             do {
                 let playback = try previewPlayer.play(pitch: speechPitch, pausingOtherAudio: pausesOtherAudio) { [weak self] playback, completed in
@@ -2112,12 +2117,21 @@ public final class VoiceLoop {
     /// Allow a brief handoff. A notified interruption waits for iOS to allow resumption.
     private func retryReplyPlayback(remaining: Int) {
         guard remaining > 0, !repliesInterrupted else { return }
-        let run = runID
-        Task { [weak self] in
-            try await Task.sleep(for: .milliseconds(250))
-            guard let self, self.runID == run, self.isPushToTalk else { return }
+        playbackRetry = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.playbackRetry = nil
             self.speakNextIfIdle(playbackRetries: remaining - 1)
         }
+    }
+
+    private func cancelPlaybackRetry() {
+        playbackRetry?.cancel()
+        playbackRetry = nil
     }
 
     /// Push-to-talk's and the AirPods mute's state, for the echo log.
@@ -2261,6 +2275,7 @@ public final class VoiceLoop {
     /// `consumingEcho: false`, since the audio heard while speaking is the user's. `reason`
     /// says why, for the logs.
     private func silence(consumingEcho: Bool, reason: String) {
+        cancelPlaybackRetry()
         guard let currentSpeech else { return }
         shiftedReplyWasCutOff = pipeline.map { !$0.speech.pitchShift.bypass } ?? false
         pipeline?.timeline.speechStopRequested(reason: reason)

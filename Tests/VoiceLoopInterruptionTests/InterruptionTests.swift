@@ -110,6 +110,29 @@ struct InterruptionTests {
         #expect(bed.recognizers.isEmpty)
     }
 
+    @Test func aLateInterruptionEndResumesRepliesAfterOneSharedSetOfRetries() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+        loop.handleInterruption(.began)
+        bed.engineError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+        loop.speak("One.")
+        postDidBecomeActive()
+        try #require(await eventually { bed.engineAttempts > 0 })
+
+        loop.speak("Two.")
+        try #require(await eventually { bed.engineAttempts >= 4 })
+        try await settle(.milliseconds(400))
+        #expect(bed.engineAttempts == 4)
+        bed.engineError = nil
+        postInterruption(.ended, options: .shouldResume)
+
+        #expect(await eventually { bed.systemVoiceTexts == ["One.", "Two."] })
+        #expect(bed.recognizers.isEmpty)
+    }
+
     @Test func releasingDuringAnInterruptionPreventsRecordingFromResuming() async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()
