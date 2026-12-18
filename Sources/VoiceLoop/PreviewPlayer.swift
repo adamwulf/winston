@@ -44,7 +44,11 @@ final class PreviewPlayer {
     /// cutting off the one playing, and returns the playback to
     /// feed its audio into. Throws when the engine or, on iOS, the audio session can't start.
     /// `onEnded` tells the loop whether a push-to-talk reply played to completion.
-    func play(pitch: Float, onEnded: (@MainActor (SpeechPlayback, Bool) -> Void)? = nil) throws -> SpeechPlayback {
+    func play(
+        pitch: Float,
+        pausingOtherAudio: Bool? = nil,
+        onEnded: (@MainActor (SpeechPlayback, Bool) -> Void)? = nil
+    ) throws -> SpeechPlayback {
         stop()
         let engine = try environment.makeEngine()
         let output = try SpeechOutput(engine: engine)
@@ -64,7 +68,7 @@ final class PreviewPlayer {
             .map { InterruptionEvent($0) }
         #endif
         do {
-            try Self.activateAudioSession()
+            try Self.activateAudioSession(pausingOtherAudio: pausingOtherAudio)
             engine.prepare()
             try engine.start()
         } catch {
@@ -139,12 +143,16 @@ final class PreviewPlayer {
         stop()
     }
 
-    /// On iOS, a playback session: the silent switch doesn't mute it, and other apps' audio is
-    /// turned down rather than stopped. Voice mode sets up its own session when it starts.
-    private static func activateAudioSession() throws {
+    /// Previews duck other audio. Push-to-talk replies use voice mode's pause setting.
+    private static func activateAudioSession(pausingOtherAudio: Bool?) throws {
         #if os(iOS)
+        let options: AVAudioSession.CategoryOptions = switch pausingOtherAudio {
+        case true: []
+        case false: [.mixWithOthers]
+        case nil: [.duckOthers]
+        }
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try session.setCategory(.playback, mode: .spokenAudio, options: options)
         try session.setActive(true)
         #endif
     }

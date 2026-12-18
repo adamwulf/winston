@@ -261,6 +261,8 @@ public final class VoiceLoop {
     /// (or, if iOS never says so, when the app becomes active). Cleared by `tearDown(.stop)`,
     /// except that a failed foreground retry sets it again.
     @ObservationIgnored private var resumeAfterInterruption = false
+    /// An interrupted push-to-talk reply resumes on the playback-only player.
+    @ObservationIgnored private var repliesInterrupted = false
     #if os(iOS)
     /// During the first Siri capture the foreground caller owns retries, including any restart
     /// after an interruption. Once listening, normal interruption handling takes over.
@@ -424,21 +426,9 @@ public final class VoiceLoop {
             echo.previewStoppedForVoiceMode()
         }
         stopPreviewPlayer()
-        if isPushToTalk && !isTalking {
-            let run = runID
-            try await environment.requestPermissions()
-            guard run == runID else { return }
-            state = .listening(partial: "")
-            return
-        }
         let run = runID
         let startingHold = isTalking
         startingRun = run
-        // Removed by `tearDown(.stop)`, which a start that fails also ends in.
-        observeInputMute()
-        #if os(iOS)
-        observeAudioSessionForLogs()
-        #endif
         defer {
             if startingRun == run { startingRun = nil }
             // speak() queues while starting; if stop() came meanwhile, those replies are stale.
@@ -449,6 +439,18 @@ public final class VoiceLoop {
             // What the echo log noted during the start, now that it is done.
             echo.flush()
         }
+        if isPushToTalk && !isTalking {
+            try await environment.requestPermissions()
+            guard run == runID else { return }
+            state = .listening(partial: "")
+            speakNextIfIdle()
+            return
+        }
+        // Only recording needs these observers.
+        observeInputMute()
+        #if os(iOS)
+        observeAudioSessionForLogs()
+        #endif
         do {
             try await startPipeline(run: run)
         } catch {
@@ -711,6 +713,7 @@ public final class VoiceLoop {
         guard canTalk, !isTalking else { return }
         press = (pressedAt.map(Self.hostTime(forUptime:)), TimelineClock.now())
         isTalking = true
+        repliesInterrupted = false
         speechQueue.removeAll()
         silence(consumingEcho: true, reason: "pushToTalk")
         yieldHeldUtterance(trigger: "nextPress")
@@ -724,9 +727,10 @@ public final class VoiceLoop {
     private func openMicrophone(pressed: UInt64?, received: UInt64) {
         let now = TimelineClock.now()
         var cueWait: UInt64?
-        if play(.listeningStarted), pipeline?.hasVoiceProcessing == false {
+        let leadIn = Self.startCueDelay / .seconds(1)
+        if play(.listeningStarted, leadIn: leadIn), pipeline?.hasVoiceProcessing == false {
             // Without echo cancellation the microphone hears the cue as loud as it plays.
-            let wait = SoundCue.listeningStarted.duration / .seconds(1) + Self.halfDuplexEchoMargin.seconds
+            let wait = leadIn + SoundCue.listeningStarted.duration / .seconds(1) + Self.halfDuplexEchoMargin.seconds
             cueWait = AVAudioTime.hostTime(forSeconds: wait)
         }
         let start = Self.holdStart(pressedAt: pressed, now: now, cueWait: cueWait)
@@ -1307,7 +1311,6 @@ public final class VoiceLoop {
         if kind != .rebuild {
             isTalking = false
             press = nil
-            microphoneGate.endHold()
         }
         if kind != .release {
             transcript = Transcript()
@@ -1340,6 +1343,9 @@ public final class VoiceLoop {
             }
         }
         if kind != .rebuild {
+            // Keep the release timestamp in the gate until the tap is removed.
+            microphoneGate.endHold()
+            repliesInterrupted = false
             // Also covers a failed restart, whose session was kept active across the rebuild.
             // A pipeline playing the stop cue deactivates it when it's done.
             if closingPipeline == nil {
@@ -1632,6 +1638,11 @@ public final class VoiceLoop {
     /// closes just before the end arrives). If it fails, the loop shows `.off` but still
     /// resumes on a later `.ended(shouldResume: true)`.
     private func resumeIfInterruptionNeverEnded() {
+        if repliesInterrupted {
+            repliesInterrupted = false
+            speakNextIfIdle()
+            return
+        }
         guard resumeAfterInterruption else { return }
         resumeAfterInterruption = false
         startInTask(isForegroundRetry: true) { error in
@@ -1652,6 +1663,27 @@ public final class VoiceLoop {
             "resumePending": resumeAfterInterruption,
             "appState": MediaDiagnostics.appState,
         ]) { $1 })
+        if isPushToTalk && !isTalking {
+            // Siri can interrupt playback or take the session between replies. Never
+            // restart recording when she finishes.
+            switch event {
+            case .began:
+                guard state != .off else { return }
+                repliesInterrupted = true
+                previewPlayer.stop()
+            case .ended(let shouldResume):
+                guard repliesInterrupted else { return }
+                repliesInterrupted = false
+                if shouldResume {
+                    speakNextIfIdle()
+                } else {
+                    speechQueue.removeAll()
+                }
+            case nil:
+                break
+            }
+            return
+        }
         switch event {
         case .began:
             // iOS has already stopped the engine and deactivated the session. Restart from
@@ -2014,14 +2046,16 @@ public final class VoiceLoop {
     private func speakNextIfIdle() {
         guard currentSpeech == nil, transcript.isEmpty, !isTalking, release == nil, !speechQueue.isEmpty else { return }
         if isPushToTalk && state != .off {
+            guard !repliesInterrupted, let text = speechQueue.first else { return }
             // Replies use playback only, so Siri can still use the microphone.
             do {
-                let playback = try previewPlayer.play(pitch: speechPitch) { [weak self] playback, completed in
+                let playback = try previewPlayer.play(pitch: speechPitch, pausingOtherAudio: pausesOtherAudio) { [weak self] playback, completed in
                     guard let self, self.currentSpeech === playback else { return }
                     if completed {
                         self.speechFinished(playback)
                     } else {
-                        self.stopSpeaking()
+                        self.speechQueue.insert(text, at: 0)
+                        self.silence(consumingEcho: false, reason: "interrupted")
                     }
                 }
                 currentSpeech = playback
@@ -2029,7 +2063,10 @@ public final class VoiceLoop {
                 synthesize(speechQueue.removeFirst(), into: playback)
             } catch {
                 Self.log.error("push-to-talk reply failed to start", error.logContext())
-                speechQueue.removeAll()
+                #if os(iOS)
+                // A handoff failure can arrive before the interruption notification.
+                repliesInterrupted = Self.isAudioHandoffError(error)
+                #endif
             }
             return
         }

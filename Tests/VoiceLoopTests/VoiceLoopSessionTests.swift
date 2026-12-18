@@ -2380,6 +2380,20 @@ struct PushToTalkTests {
         }
     }
 
+    @Test func aReplyDuringPermissionStartupPlaysWithoutRecording() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        bed.whenRequestingPermissions = { loop.speak("Hello.") }
+
+        try await loop.start()
+        defer { loop.stop() }
+
+        #expect(bed.systemVoiceTexts == ["Hello."])
+        #expect(await eventually { bed.audio.engines.last?.isRunning == false })
+        #expect(bed.recognizers.isEmpty)
+    }
+
     @Test func releasingWhileTheRecognizerStartsStopsTheEngineAndAllowsAnotherPress() async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed)

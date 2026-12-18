@@ -463,63 +463,13 @@ two always match, as App Store Connect requires.
 
 ## Push-to-talk
 
-In text mode, a long press on the mic button (or its Push to Talk
-accessibility action) opens a sheet with one big button. A hold anywhere on
-the sheet below a strip at its top holds the button; the strip keeps Close
-and room to pull the sheet down. What is said while it is held is sent as one
-🎙️ message after it is let go. Until voice mode is
-listening (`VoiceLoop.canTalk`), the button is disabled and says Starting….
-Close, or swiping
-the sheet away, returns to text mode. Replies are spoken while the sheet is
-open, as in voice mode, but not during a hold or before its message is sent,
-and a press stops the one being spoken.
+In text mode, a long press on the mic button (or its Push to Talk accessibility action) opens a sheet. Hold anywhere below the top strip to talk. Close or swipe down to return to text mode.
 
-Turning the microphone on takes a while (the audio session, voice processing
-settling for about 200 ms, the recognizer starting), and the recognizer
-reports words 0.9 to 3.8 s after they are spoken (see
-[the barge-in latency research](docs/research/voice-barge-in-latency.md)). So
-`AppModel.setPushToTalk(_:)` runs the voice loop for as long as the sheet is
-open, with `VoiceLoop.isPushToTalk` on, and a press only unmutes the
-microphone. While the button isn't held, the microphone tap feeds the
-recognizer silence of the same length, so its timeline runs on. The tap
-decides frame by frame from when each buffer was captured, so the words spoken
-right up to the release are kept, although their buffer reaches it a tenth of
-a second or more later.
+In this experiment, opening the sheet checks permissions and leaves the microphone free for Siri. Each press stops any reply and starts a fresh recording session. Wait for the rising taps before speaking. Without echo cancellation the microphone stays muted for another 0.3 s after the taps.
 
-On iOS a hold begins when the finger lands, not when the press reaches the
-voice loop: the sheet's hold is a UIKit recognizer that begins on touch down
-and passes the touch's timestamp to `VoiceLoop.beginTalking(pressedAt:)`. The
-exceptions: with echo cancellation off and the start cue playing, a hold begins
-0.47 s after the cue is scheduled; and a press without a timestamp (the Mac,
-VoiceOver) begins once the loop has stopped any reply. In a simulator
-replica of the sheet, SwiftUI's `DragGesture` reported touches about 90 ms
-late, and the loop used to mute everything captured before it heard of the
-press, which cuts the first word when Adam starts talking as he presses (that
-this is what he lost is inferred, not measured).
-Since the tap is a buffer behind, what was said between the touch and the gate
-opening is kept unless the tap has already passed it; nothing from before the
-touch is kept. The `talk started` and `hold audio started` timeline lines say
-how late each press arrived and how much of its start, if any, was lost (see
-[the press latency research](docs/research/push-to-talk-press-latency.md)).
+Releasing stops the engine and returns the audio session immediately, so there are no falling taps. Audio still buffered by the device can be cut short. The recognizer finishes the recorded audio and Winston sends one 🎙️ message when the results end. If four seconds pass, the sheet closes, or another press starts sooner, Winston sends what it has so far. An empty hold sends nothing.
 
-The release mutes the microphone at once, but results that arrive afterwards
-still count: words are kept by their time in the audio, inside the hold, not
-by when the recognizer reports them. The release asks the recognizer to
-finalize the audio up to it (`SpeechAnalyzer.finalize(through:)`, which the
-research measured reporting about 0.1 s after the call), and the message is
-sent once the recognizer has reported everything up to the release: a result
-reaching the release has been read, and nothing in the transcript is still
-volatile. Finalizing publishes its results before it returns, but the app may
-read them after, so its return alone doesn't send. If that hasn't happened 0.5
-s after it returns, or 4 s after the release, the message is sent with what
-was heard, and so it is if voice mode stops (Close right after letting go) or
-the engine is rebuilt meanwhile. Nothing is sent if nothing was heard. A press
-before then carries on: both holds are sent as one message.
-
-A press plays the rising taps and a release the falling ones; opening and
-closing the sheet play neither. Without echo cancellation the microphone would
-hear the taps, so it stays muted until they have played, plus 0.3 s, as after
-a reply.
+Replies wait until the message is sent. They use a playback-only session that ends with the reply, leaving the microphone free between holds.
 
 ## Kokoro voices
 

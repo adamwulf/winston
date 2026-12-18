@@ -66,6 +66,52 @@ private func framesPlayed(previewing text: String, by loop: VoiceLoop, on bed: V
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct InterruptionTests {
+    @Test func aPushToTalkReplyResumesWithoutStartingTheMicrophone() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+        loop.speak(longPreview)
+        loop.speak("Next.")
+        let engine = try #require(bed.audio.engines.last)
+        let session = AVAudioSession.sharedInstance()
+        #expect(session.category == .playback)
+        #expect(!session.categoryOptions.contains(.mixWithOthers))
+
+        loop.handleInterruption(.began)
+        #expect(!engine.isRunning)
+        loop.speak("Last.")
+        #expect(bed.audio.engines.count == 1)
+        loop.handleInterruption(.ended(shouldResume: true))
+
+        #expect(await eventually { bed.systemVoiceTexts == [longPreview, longPreview, "Next.", "Last."] })
+        #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
+        #expect(bed.recognizers.isEmpty)
+        #expect(loop.canTalk)
+    }
+
+    @Test func releasingDuringAnInterruptionPreventsRecordingFromResuming() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+        loop.beginTalking()
+        try #require(await eventually { loop.hasRunningPipeline })
+        #expect(AVAudioSession.sharedInstance().category == .playAndRecord)
+
+        loop.handleInterruption(.began)
+        loop.endTalking()
+        loop.handleInterruption(.ended(shouldResume: true))
+        try await settle()
+
+        #expect(bed.recognizers.count == 1)
+        #expect(bed.recognizer.isCancelled)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(loop.canTalk)
+    }
+
     @Test func anInterruptionPausesListeningAndItsEndResumesIt() async throws {
         let bed = VoiceTestBed()
         let loop = try await startedLoop(on: bed)
