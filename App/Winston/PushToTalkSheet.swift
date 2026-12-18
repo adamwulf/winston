@@ -47,12 +47,13 @@ struct PushToTalkSheet: View {
 
     /// Everything below the strip at the top: a hold anywhere in it holds the button.
     private var holdArea: some View {
-        VStack(spacing: 24) {
+        let transcript = model.voiceLoop.pushToTalkTranscript
+        return VStack(spacing: 24) {
             Spacer()
             talkButton
-            Text(status)
+            Text(transcript ?? status)
                 .font(.title3)
-                .foregroundStyle(statusIsPlaceholder ? .secondary : .primary)
+                .foregroundStyle(transcript == nil ? .secondary : .primary)
                 .multilineTextAlignment(.center)
                 .lineLimit(4, reservesSpace: true)
                 .padding(.horizontal)
@@ -119,11 +120,7 @@ struct PushToTalkSheet: View {
 
     private var status: String {
         let loop = model.voiceLoop
-        switch loop.state {
-        case .listening(let partial) where !partial.isEmpty: return partial
-        case .speaking: return "Speaking…"
-        default: break
-        }
+        if loop.state == .speaking { return "Speaking…" }
         if loop.isTalking { return recordingStatus }
         if loop.canTalk { return "Hold to talk" }
         return notReadyStatus
@@ -133,10 +130,6 @@ struct PushToTalkSheet: View {
     /// after an interruption it can't resume from.
     private var notReadyStatus: String {
         model.voiceLoop.state == .off && !model.isStartingVoice ? "Not listening" : "Starting…"
-    }
-
-    private var statusIsPlaceholder: Bool {
-        if case .listening(let partial) = model.voiceLoop.state { partial.isEmpty } else { true }
     }
 }
 
