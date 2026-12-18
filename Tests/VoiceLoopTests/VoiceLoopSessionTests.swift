@@ -1595,6 +1595,38 @@ struct AudioDeviceChangeTests {
         #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
     }
 
+    @Test func aPushToTalkReplyWaitsForTheDeviceChangeStopCue() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        loop.beginTalking()
+        try #require(await eventually { loop.hasRunningPipeline })
+
+        // Hold the cue at its start until the reply has arrived.
+        bed.audio.rendersAutomatically = false
+        let played = bed.audio.playedFrames
+        bed.reportRouteChange(isDeviceChange: true, from: builtIn, to: airPods)
+        try #require(await eventually { !loop.isTalking })
+        let cueEngine = try #require(bed.audio.engines.last)
+        try #require(cueEngine.isRunning)
+
+        loop.speak("Done.")
+        #expect(cueEngine.isRunning)
+        #expect(loop.state == .listening(partial: ""))
+        #expect(bed.systemVoiceTexts.isEmpty)
+
+        // Render only the cue. Its completion starts the reply on a new engine.
+        bed.audio.render(passes: 12)
+        try #require(await eventually { loop.state == .speaking })
+        #expect(!cueEngine.isRunning)
+        #expect(playedOneStopCue(on: bed, since: played))
+        #expect(bed.systemVoiceTexts == ["Done."])
+        let afterCue = bed.audio.playedFrames
+        bed.audio.rendersAutomatically = true
+        #expect(await eventually { loop.state == .listening(partial: "") })
+        #expect(bed.audio.playedFrames > afterCue)
+    }
+
     @Test func anOverrideThenADeviceArrivingBackToBackEndsVoiceMode() async throws {
         let bed = VoiceTestBed()
         let loop = try await startedLoop(on: bed)

@@ -34,6 +34,8 @@ package final class OfflineAudio {
     /// 4096 (85 ms) unless a test sets it first. A device's audio hardware pulls far fewer at a
     /// time, a few hundred to a thousand or so.
     package var framesPerPass: AVAudioFrameCount = 4096
+    /// Turn off to advance playback only with `render(passes:)`, even across awaits.
+    package var rendersAutomatically = true
     private let microphone = Microphone()
     private var renderTask: Task<Void, Never>?
 
@@ -113,7 +115,7 @@ package final class OfflineAudio {
         renderTask = Task { [weak self] in
             while true {
                 guard let self else { return }
-                let isRendering = self.renderOnce()
+                let isRendering = self.rendersAutomatically && self.renderOnce()
                 try? await Task.sleep(for: .milliseconds(isRendering ? 2 : 50))
             }
         }
