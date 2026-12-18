@@ -2455,6 +2455,50 @@ struct PushToTalkTests {
         #expect(sent.texts == ["Hello there."])
     }
 
+    @Test func finalizingIncludesSilenceAfterTheLastHeldWordButTheTranscriptDoesNot() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        let sent = UtteranceLog(loop)
+        let held = try await press(loop, talkingOn: bed)
+        let recognizer = bed.recognizer
+        recognizer.hear("Hello", over: held)
+        try #require(await eventually { loop.state == .listening(partial: "Hello") })
+        try #require(await eventually { (recognizer.soundHeard?.upperBound ?? 0) > held.upperBound + 0.2 })
+
+        // The microphone keeps talking. Finalize in silence, but keep the last word right up
+        // to the release and leave out anything the recognizer hears in that silence.
+        recognizer.whenFinalizing = { through in
+            guard let last = recognizer.soundHeard?.upperBound else { return }
+            #expect(through.seconds - last >= 0.2)
+            recognizer.hear("Hello there.", over: held.lowerBound...last, isFinal: true)
+            recognizer.hear("Mhm.", over: (last + 0.1)...(last + 0.2), isFinal: true)
+        }
+        loop.endTalking()
+
+        #expect(await eventually { sent.texts == ["Hello there."] })
+    }
+
+    @Test func aVolatileResultReachingTheReleaseDoesNotFinishTheHoldAtTheFirstFinalWord() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        let sent = UtteranceLog(loop)
+        let held = try await press(loop, talkingOn: bed)
+        let recognizer = bed.recognizer
+        try #require(await eventually { (recognizer.soundHeard?.upperBound ?? 0) > held.upperBound + 0.2 })
+
+        // One volatile phrase is replaced by two final results.
+        recognizer.whenFinalizing = { through in
+            recognizer.hear("Hello their", over: held.lowerBound...through.seconds)
+            recognizer.hear("Hello", over: held, isFinal: true)
+            recognizer.hear("there.", over: held.upperBound...through.seconds, isFinal: true)
+        }
+        loop.endTalking()
+
+        #expect(await eventually { sent.texts == ["Hello there."] })
+    }
+
     @Test func heldWordsTheRecognizerReportsSecondsAfterTheReleaseAreSent() async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed)
