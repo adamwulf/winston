@@ -129,8 +129,9 @@ final class PreviewPlayer {
 
     private func finished(_ playback: SpeechPlayback) {
         // A preview that was cut off reports finishing too, when its player stops.
-        guard current?.playback === playback else { return }
-        stop(completed: true)
+        guard let current, current.playback === playback else { return }
+        // A stopped engine can return the last buffer before its configuration notification.
+        stop(completed: current.engine.isRunning)
     }
 
     /// The engine stopped itself because the audio hardware changed, or a call or Siri took

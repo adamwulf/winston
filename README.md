@@ -471,6 +471,8 @@ Releasing stops the engine and returns the audio session immediately, so there a
 
 Replies wait until the message is sent. They use a playback-only session that ends with the reply, leaving the microphone free between holds.
 
+Between holds the recording engine is off, so the working taps and reaction sounds are silent.
+
 ## Kokoro voices
 
 All the Kokoro voices share one model, chosen in settings

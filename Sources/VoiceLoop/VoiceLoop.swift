@@ -2043,7 +2043,7 @@ public final class VoiceLoop {
 
     /// Starts the next reply in the queue, unless one is playing, an utterance is in progress, or
     /// a push-to-talk hold is held or not yet sent.
-    private func speakNextIfIdle() {
+    private func speakNextIfIdle(playbackRetries: Int = 3) {
         guard currentSpeech == nil, transcript.isEmpty, !isTalking, release == nil, !speechQueue.isEmpty else { return }
         if isPushToTalk && state != .off {
             guard !repliesInterrupted, let text = speechQueue.first else { return }
@@ -2056,6 +2056,7 @@ public final class VoiceLoop {
                     } else {
                         self.speechQueue.insert(text, at: 0)
                         self.silence(consumingEcho: false, reason: "interrupted")
+                        self.retryReplyPlayback(remaining: playbackRetries)
                     }
                 }
                 currentSpeech = playback
@@ -2064,8 +2065,10 @@ public final class VoiceLoop {
             } catch {
                 Self.log.error("push-to-talk reply failed to start", error.logContext())
                 #if os(iOS)
-                // A handoff failure can arrive before the interruption notification.
-                repliesInterrupted = Self.isAudioHandoffError(error)
+                // Siri may already own audio, in which case no interruption end is promised.
+                if Self.isAudioHandoffError(error) {
+                    retryReplyPlayback(remaining: playbackRetries)
+                }
                 #endif
             }
             return
@@ -2103,6 +2106,18 @@ public final class VoiceLoop {
             cuesUnfinished: cuesUnfinished,
             previewPlaying: previewPlayer.isPlaying
         )
+    }
+
+    /// A configuration change can stop the playback engine without an interruption.
+    /// Allow a brief handoff. A notified interruption waits for iOS to allow resumption.
+    private func retryReplyPlayback(remaining: Int) {
+        guard remaining > 0, !repliesInterrupted else { return }
+        let run = runID
+        Task { [weak self] in
+            try await Task.sleep(for: .milliseconds(250))
+            guard let self, self.runID == run, self.isPushToTalk else { return }
+            self.speakNextIfIdle(playbackRetries: remaining - 1)
+        }
     }
 
     /// Push-to-talk's and the AirPods mute's state, for the echo log.

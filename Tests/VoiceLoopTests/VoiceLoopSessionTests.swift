@@ -2380,6 +2380,20 @@ struct PushToTalkTests {
         }
     }
 
+    @Test func aConfigurationChangeDuringAReplyRestartsOnlyPlayback() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        loop.speak(longReply)
+        let engine = try #require(bed.audio.engines.first)
+        engine.stop()
+        postConfigurationChange(for: engine)
+
+        #expect(await eventually { bed.audio.engines.count == 2 })
+        #expect(bed.systemVoiceTexts.count == 2)
+        #expect(bed.recognizers.isEmpty)
+    }
+
     @Test func aReplyDuringPermissionStartupPlaysWithoutRecording() async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()

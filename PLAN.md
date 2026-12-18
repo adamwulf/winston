@@ -292,7 +292,8 @@ Inside it:
   strip at its top, left for pulling the sheet down. A press stops any reply,
   starts recording and plays the rising taps. A release stops the engine and
   returns the microphone to Siri while the recognizer finishes the recorded
-  audio. Replies use playback only. See the README's Push-to-talk section.
+  audio. Replies use playback only. Working taps and reaction sounds are
+  silent between holds. See the README's Push-to-talk section.
 
 ### Reactions
 

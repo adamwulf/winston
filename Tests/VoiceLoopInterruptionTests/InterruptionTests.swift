@@ -66,10 +66,12 @@ private func framesPlayed(previewing text: String, by loop: VoiceLoop, on bed: V
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct InterruptionTests {
-    @Test func aPushToTalkReplyResumesWithoutStartingTheMicrophone() async throws {
+    @Test(arguments: [true, false])
+    func aPushToTalkReplyResumesWithoutStartingTheMicrophone(pauses: Bool) async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()
         loop.isPushToTalk = true
+        loop.pausesOtherAudio = pauses
         try await loop.start()
         defer { loop.stop() }
         loop.speak(longPreview)
@@ -77,18 +79,35 @@ struct InterruptionTests {
         let engine = try #require(bed.audio.engines.last)
         let session = AVAudioSession.sharedInstance()
         #expect(session.category == .playback)
-        #expect(!session.categoryOptions.contains(.mixWithOthers))
+        #expect(session.categoryOptions.contains(.mixWithOthers) == !pauses)
 
-        loop.handleInterruption(.began)
-        #expect(!engine.isRunning)
+        engine.stop()
+        postInterruption(.began)
+        try #require(await eventually { loop.state == .listening(partial: "") })
+        try await settle()
         loop.speak("Last.")
         #expect(bed.audio.engines.count == 1)
-        loop.handleInterruption(.ended(shouldResume: true))
+        postInterruption(.ended, options: .shouldResume)
 
         #expect(await eventually { bed.systemVoiceTexts == [longPreview, longPreview, "Next.", "Last."] })
         #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
         #expect(bed.recognizers.isEmpty)
         #expect(loop.canTalk)
+    }
+
+    @Test func aReplyCanStartAfterSiriHandsOffWithoutAnInterruptionNotification() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+
+        bed.engineError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+        loop.speak("Hello.")
+        bed.engineError = nil
+
+        #expect(await eventually { bed.systemVoiceTexts == ["Hello."] })
+        #expect(bed.recognizers.isEmpty)
     }
 
     @Test func releasingDuringAnInterruptionPreventsRecordingFromResuming() async throws {
