@@ -764,7 +764,7 @@ public final class VoiceLoop {
     }
 
     /// Give back the microphone immediately, even during startup or an interruption.
-    /// The recognizer finishes with just the audio already captured.
+    /// The recognizer finishes with the captured audio followed by a short silence.
     public func endTalking() {
         guard isTalking else { return }
         microphoneGate.close(at: TimelineClock.now())
@@ -1216,6 +1216,10 @@ public final class VoiceLoop {
     /// then even if finalizing fails.
     private static let releaseTimeout: Duration = .seconds(4)
 
+    /// Finalizing right at the last word can cut it short. Append silence after the tap
+    /// is removed so the recognizer can finish the word without recording more speech.
+    private static let trailingSilence: TimeInterval = 0.25
+
     private func pushToTalkChanged() {
         Self.log.notice("push to talk changed", ["on": isPushToTalk])
         microphoneGate.setEnabled(isPushToTalk)
@@ -1230,8 +1234,8 @@ public final class VoiceLoop {
         press = nil
     }
 
-    /// The tap is gone and its input stream is closed. Let the listener read all the way
-    /// through the final result, with a timeout if the recognizer stalls.
+    /// Keep words from the recording only, excluding the silence appended at teardown.
+    /// Read through the last result, with a timeout if the recognizer stalls.
     private func finishRecording(_ pipeline: Pipeline, recognizer: any Recognizer) {
         transcript.close(at: pipeline.fedAudio.time)
         let finalizing = Task { [weak self] in
@@ -1330,7 +1334,7 @@ public final class VoiceLoop {
             if kind == .stop && playingStopCue && playsSoundCues && pipeline.engine.isRunning && !isPushToTalk {
                 close(pipeline)
             } else {
-                pipeline.tearDown()
+                pipeline.tearDown(trailingSilence: kind == .release ? Self.trailingSilence : 0)
             }
             // What its tap recorded since the last 100 ms poll, now that the tap is gone (both
             // paths remove it).

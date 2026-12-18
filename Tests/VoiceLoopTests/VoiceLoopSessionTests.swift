@@ -2507,9 +2507,9 @@ struct PushToTalkTests {
         let held = try await press(loop, talkingOn: bed)
         // The recognizer is slow to finalize.
         let recognizer = bed.recognizer
-        recognizer.whenFinalizing = { release in
+        recognizer.whenFinalizing = { through in
             try? await Task.sleep(for: .seconds(2))
-            recognizer.hear("Hello there.", over: held.lowerBound...release.seconds, isFinal: true)
+            recognizer.hear("Hello there.", over: held.lowerBound...through.seconds, isFinal: true)
         }
 
         loop.endTalking()
@@ -2550,8 +2550,8 @@ struct PushToTalkTests {
         #expect(await eventually { loop.state == .listening(partial: "Hello there.") })
         // As it finalizes, the recognizer reports a word from the silence after the release.
         let recognizer = bed.recognizer
-        recognizer.whenFinalizing = { release in
-            recognizer.hear("Mhm.", over: (release.seconds + 0.1)...(release.seconds + 0.5), isFinal: true)
+        recognizer.whenFinalizing = { through in
+            recognizer.hear("Mhm.", over: (through.seconds + 0.1)...(through.seconds + 0.5), isFinal: true)
         }
         loop.endTalking()
 
@@ -2590,8 +2590,8 @@ struct PushToTalkTests {
         #expect(await eventually { loop.state == .listening(partial: "Hello") })
         // The last result and the end of the stream arrive together.
         let recognizer = bed.recognizer
-        recognizer.whenFinalizing = { release in
-            recognizer.hear("Hello there.", over: held.lowerBound...release.seconds, isFinal: true)
+        recognizer.whenFinalizing = { through in
+            recognizer.hear("Hello there.", over: held.lowerBound...through.seconds, isFinal: true)
         }
         loop.endTalking()
 
