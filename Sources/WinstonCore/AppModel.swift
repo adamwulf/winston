@@ -1839,6 +1839,8 @@ public final class AppModel {
     public func toggleThumbsUpOnPushToTalkReply() async {
         guard link != nil, let reply = pushToTalkLatestReply else { return }
         if !reply.hasMyThumbsUp {
+            // A second tap on the still-empty thumb would chime again for the same add.
+            if let adding = thumbsUpBeingAdded, adding == (reply.chatID, reply.id) { return }
             voiceLoop.play(.pushToTalkThumbsUp)
         }
         await toggleThumbsUp(on: reply)

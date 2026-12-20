@@ -13,6 +13,25 @@ import WinstonCore
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct PushToTalkThumbsUpTargetTests {
+    @Test func anotherTapWhileAddingDoesNotRepeatTheAdd() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.fake.hold(.addMessageReaction)
+        let first = Task.immediate { await model.toggleThumbsUpOnPushToTalkReply() }
+        #expect(await eventually { harness.fake.isWaiting(on: .addMessageReaction) })
+        let requests = harness.fake.requests
+        let second = Task.immediate { await model.toggleThumbsUpOnPushToTalkReply() }
+        harness.fake.release(.addMessageReaction)
+        await first.value
+        await second.value
+
+        #expect(harness.fake.requests == requests)
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
+        await model.toggleThumbsUpOnPushToTalkReply()
+        #expect(harness.fake.requests.last == .removeReaction(chatID: 1, messageID: 11, emoji: "👍"))
+    }
+
     @Test func adamsOwnMessageAfterTheBotsLeavesTheButtonOnTheBotsMessage() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
