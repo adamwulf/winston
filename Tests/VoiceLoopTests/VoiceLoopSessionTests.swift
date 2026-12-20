@@ -3538,6 +3538,120 @@ struct PushToTalkAudioTests {
         #expect(await eventually { bed.sessionState == .idle })
     }
 
+    @Test(arguments: [false, true])
+    func aHoldThatLeftOtherAudioAloneGivesItsSessionUpWhenGoingBackToIdleIsRefused(
+        soundCues: Bool
+    ) async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: soundCues, pausingOtherAudio: false)
+        defer { loop.stop() }
+        let output = try outputEngine(on: bed)
+        _ = try await press(loop, talkingOn: bed)
+        #expect(bed.sessionCalls.last == .activate(.holding, pausingOtherAudio: false))
+        // From the release on iOS refuses every change to the session.
+        bed.sessionActivationError = TestFailure()
+        loop.endTalking()
+
+        // Nothing was paused, so going back to idle is a change in place, with no deactivation
+        // before it. Refused, it would leave the hold's session, which can record: it is given
+        // up instead, with neither the microphone nor the output running.
+        try #require(await eventually { bed.sessionCalls.last == .deactivate })
+        #expect(bed.refusedSessionActivations == 1)
+        #expect(bed.sessionState == nil)
+        #expect(bed.sessionDeactivationsWhileRunning == 0)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        // And it is left that way: nothing tries again by itself.
+        try await settle()
+        #expect(bed.sessionCalls.last == .deactivate)
+        #expect(bed.refusedSessionActivations == 1)
+        #expect(loop.canTalk)
+
+        // The next press sets the session up again and records, and going back to idle after
+        // it is the change in place it always is.
+        bed.sessionActivationError = nil
+        _ = try await press(loop, talkingOn: bed)
+        #expect(bed.sessionState == .holding)
+        #expect(output.isRunning)
+        loop.endTalking()
+        #expect(await eventually { bed.sessionState == .idle })
+        #expect(bed.sessionCalls.suffix(3) == [
+            .deactivate,
+            .activate(.holding, pausingOtherAudio: false),
+            .activate(.idle, pausingOtherAudio: false),
+        ])
+        #expect(output.isRunning)
+    }
+
+    #if os(iOS)
+    @Test(arguments: [false, true])
+    func stoppingSpeechWhileAReplySiriRefusedWaitsToTryAgainStillGivesOtherAudioBack(
+        byPreviewingNothing: Bool
+    ) async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let engine = try outputEngine(on: bed)
+        _ = try await press(loop, talkingOn: bed)
+        // The bot starts typing during the hold, so its taps follow the falling taps.
+        loop.isAgentWorking = true
+        // The test renders, to stop between the two.
+        bed.audio.rendersAutomatically = false
+        defer { bed.audio.rendersAutomatically = true }
+        loop.endTalking()
+        bed.audio.render(passes: 1)
+        try #require(await eventually { bed.startedRecognizer?.isCancelled == true })
+        try #require(await eventually { loop.hasPlayedWorkingCue })
+        // Five passes of 85 ms: the falling taps have played, and the working taps after them
+        // are still playing, on the hold's session.
+        bed.audio.render(passes: 5)
+        try await settle()
+        #expect(bed.sessionState == .holding)
+
+        // Siri still has the audio: iOS refuses the reply's session, and the loop means to try
+        // again in a moment. Until then the session is left as it is.
+        bed.sessionActivationError = NSError(
+            domain: NSOSStatusErrorDomain,
+            code: AVAudioSession.ErrorCode.siriIsRecording.rawValue
+        )
+        loop.speak("Done.")
+        #expect(bed.refusedSessionActivations == 1)
+        // The hardware changes under the taps: the engine stops, and says so. The taps are
+        // lost, and the session is still left to the reply's next try.
+        engine.stop()
+        postConfigurationChange(for: engine)
+        try #require(await eventually { !loop.hasPlayedWorkingCue })
+        // The bot is done typing, so no taps play again, and the reply is dropped before its
+        // next try: by stopping, or by a preview, here one with nothing to say.
+        loop.isAgentWorking = false
+        if byPreviewingNothing {
+            loop.preview("")
+        } else {
+            loop.stopSpeaking()
+        }
+
+        // Nothing is left to send the session back to idle, so stopping does: other apps get
+        // back what the hold paused, at once.
+        #expect(bed.sessionCalls.last == .deactivate)
+        #expect(bed.sessionState == nil)
+        #expect(bed.sessionDeactivationsWhileRunning == 0)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        // The reply's next try never comes, and nothing is said.
+        let refused = bed.refusedSessionActivations
+        try await settle(.milliseconds(400))
+        #expect(bed.refusedSessionActivations == refused)
+        #expect(bed.sessionCalls.last == .deactivate)
+        #expect(bed.systemVoiceTexts.isEmpty)
+        #expect(loop.canTalk)
+
+        // The next reply sets the session up again.
+        bed.sessionActivationError = nil
+        bed.audio.rendersAutomatically = true
+        loop.speak("Two.")
+        #expect(await eventually { bed.systemVoiceTexts == ["Two."] })
+        #expect(engine.isRunning)
+    }
+    #endif
+
     @Test func whenTheOutputCannotStartAgainDuringTheStopCueOtherAudioStillComesBack() async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed, soundCues: true)

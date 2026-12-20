@@ -873,8 +873,16 @@ public final class VoiceLoop {
     /// Stops speaking and clears the queue.
     public func stopSpeaking() {
         speechQueue.removeAll()
+        // A push-to-talk reply iOS refused may be waiting to try again.
+        let droppedRetry = playbackRetry != nil
         silence(consumingEcho: true, reason: "stopped")
         updateWorkingCue()
+        if droppedRetry {
+            // Its next try would have set the session up or sent it back to idle. Dropped with
+            // the queue, it does neither, and no reply was being said whose end would: the
+            // session goes back now, unless a cue still plays, which then does it.
+            settlePushToTalkSession()
+        }
     }
 
     /// Says `text` right away in the current voice, speed and pitch, for trying them in settings or
@@ -937,9 +945,15 @@ public final class VoiceLoop {
             // As `stopSpeaking()` does, except that the working cue waits to see whether the
             // preview plays: if it does, the cue waits for it to end.
             speechQueue.removeAll()
+            let droppedRetry = playbackRetry != nil
             silence(consumingEcho: true, reason: "stopped")
             enqueue(text)
             updateWorkingCue()
+            if droppedRetry, playbackRetry == nil {
+                // As in `stopSpeaking()`. A preview that plays has set the session up, and one
+                // that waits to try again will; one with nothing to say does neither.
+                settlePushToTalkSession()
+            }
             return
         }
         guard !text.isEmpty else { return }
@@ -1638,7 +1652,8 @@ public final class VoiceLoop {
     /// `idleSessionDelay` after a reply. Idle brings other apps' audio back. Call it whenever
     /// a hold, a reply or a cue has ended, and when one couldn't play; it does nothing while
     /// one is still under way. A session iOS refused to change goes back to idle too, at once:
-    /// what it is set up for isn't known, and it may still hold other apps' audio.
+    /// what it is set up for isn't known, and it may still hold other apps' audio. If iOS
+    /// refuses idle as well, the session is left inactive.
     private func settlePushToTalkSession() {
         idleSession?.cancel()
         idleSession = nil
@@ -1661,12 +1676,19 @@ public final class VoiceLoop {
     }
 
     private func enterIdlePushToTalkSession() {
-        // A failure is logged there. A session that had taken other apps' audio was deactivated
-        // first, and then stays inactive. One changed in place, after a hold that left other
-        // audio alone, stays active, set up for something that isn't known, perhaps still for
-        // the hold. Either way the next reply, cue or press, or the app coming to the
-        // foreground, sets it up again.
-        try? enterPushToTalkSession(.idle)
+        do {
+            try enterPushToTalkSession(.idle)
+        } catch {
+            // Logged there. A session that had taken other apps' audio was deactivated first.
+            // One changed in place, after a hold that left other audio alone, is still active
+            // and may still be set up for the hold, which can record. Nothing plays now, so it
+            // is given up: between holds Siri and other apps have the microphone. Either way
+            // the session stays inactive until the next reply, cue or press, or the app coming
+            // to the foreground, sets it up again.
+            if let audio = pushToTalkAudio, audio.giveUpRefusedSession() {
+                Self.log.notice("push-to-talk session given up", audio.logContext)
+            }
+        }
     }
 
     /// The system's audio services restarted, and every engine and player the app had is dead.

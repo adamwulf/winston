@@ -12,7 +12,8 @@ import LogSupport
 /// hold with `pausingOtherAudio`, turn down or pause other apps' audio, and iOS brings that
 /// audio back only when the session is deactivated, which it refuses while audio is running. So
 /// going back to idle after one pauses the engine, deactivates the session, activates it again
-/// as idle and starts the engine again. Every other change is made in place.
+/// as idle and starts the engine again. Every other change is made in place; a change back to
+/// idle that iOS refuses in place ends with the session given up (`giveUpRefusedSession()`).
 @MainActor
 final class PushToTalkAudio {
     let engine: AVAudioEngine
@@ -123,17 +124,7 @@ final class PushToTalkAudio {
         let pausesInHold = state == .holding && pausingOtherAudio
         if state != sessionState || pausesInHold != holdPausesOtherAudio {
             if state == .idle, takesOtherAudio, isSessionActive {
-                if isEngineStopped {
-                    // The engine stopped itself under its players, which still say they are
-                    // playing and would never play again (see `restartEngine()`).
-                    cuePlayer.stop()
-                    speech.player.stop()
-                }
-                engine.pause()
-                isPausedForDeactivation = true
-                deactivateSession()
-                sessionState = nil
-                holdPausesOtherAudio = false
+                pauseAndDeactivate()
             }
             // Whether this change pauses or turns down other apps' audio.
             let takes = state == .speaking || (state == .holding && pausingOtherAudio)
@@ -164,6 +155,35 @@ final class PushToTalkAudio {
             // iOS refused a change while the engine had stopped itself.
             try restartEngine()
         }
+    }
+
+    /// Pauses the engine and gives the session up, telling other apps, so their audio comes
+    /// back. `enter` starts the engine again once it has set the session up.
+    private func pauseAndDeactivate() {
+        if isEngineStopped {
+            // The engine stopped itself under its players, which still say they are playing
+            // and would never play again (see `restartEngine()`).
+            cuePlayer.stop()
+            speech.player.stop()
+        }
+        engine.pause()
+        isPausedForDeactivation = true
+        deactivateSession()
+        sessionState = nil
+        holdPausesOtherAudio = false
+    }
+
+    /// Gives up a session iOS refused to change, which may still be active and set up for what
+    /// it was before: after a hold that left other apps' audio alone, going back to idle is a
+    /// change in place, and refused it leaves the hold's session, which can record. Pauses the
+    /// engine and deactivates the session, which then stays inactive until the next `enter`
+    /// sets it up. For when nothing plays: what the engine was playing would wait, paused.
+    /// Returns whether there was such a session; one that is set up, or isn't active, is left
+    /// alone.
+    func giveUpRefusedSession() -> Bool {
+        guard sessionState == nil, isSessionActive else { return false }
+        pauseAndDeactivate()
+        return true
     }
 
     /// Makes what is under way playable again, for a cue, the end of an interruption or the

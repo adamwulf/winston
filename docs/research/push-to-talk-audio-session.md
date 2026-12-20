@@ -180,13 +180,17 @@ have played and no other cue remains.
   is forgotten and doesn't keep the session from idle, and working taps among
   them play again later.
 - Going back to idle refused: a session that had taken other apps' audio was
-  deactivated first, and stays inactive. One changed in place, after a hold
-  with Pause Other Audio off, stays active, set up for something that isn't
-  known, perhaps still for the hold. Nothing records, since the hold's
-  microphone stopped at its release, and no other app's audio is held. Either
-  way the next reply, cue or press, or the app coming to the foreground, sets
-  the session up again. Whether Siri can listen until then: [Test], to check
-  before adding any recovery for it.
+  deactivated first. One changed in place, after a hold with Pause Other
+  Audio off, would still be active and perhaps still set up for the hold,
+  which can record, so it is given up: the output engine is paused and the
+  session deactivated. That happens only once nothing is held, said or
+  played, so no cue is paused under it. Either way the session stays inactive
+  until the next reply, cue or press, or the app coming to the foreground,
+  sets it up again, and the output engine starts again with it.
+- A reply waiting to try again (Siri had the audio) that is dropped, by
+  stopping speech or by a preview with nothing to say: its next try would
+  have set the session up or sent it back to idle, so dropping it sends the
+  session back to idle then, unless a cue still plays, whose end does.
 - The microphone engine stops itself during a hold: restarted up to 3 times
   with the same recognizer, then the hold is cancelled.
 - A device change during a hold cancels it with the stop cue; between holds it
@@ -272,6 +276,9 @@ left alone here.
 - `push-to-talk session deactivation failed`: iOS reported the deactivation
   as failed. If other apps' audio didn't come back after a reply or a hold,
   look for this line first.
+- `push-to-talk session given up`: iOS refused to change the session back to
+  idle in place, after a hold with Pause Other Audio off, so it was
+  deactivated instead. It follows a `session change failed` line.
 - `push-to-talk microphone started`: from the press reaching the loop,
   `sessionMs` to the session being ready, `recognizerMs` to the recognizer
   being in hand (the same, unless the press waited for it), and
