@@ -102,8 +102,8 @@ is set up for isn't known then.
 | Idle to speaking | Activate speaking, in place, before the reply is rendered | None expected [Test] |
 | Speaking to idle, 500 ms after the last reply | Deactivate, activate idle | Output paused, then started |
 | To holding, at a press | Activate holding, in place | Microphone engine starts; output restarted if the change stopped it |
-| Holding to idle, after the stop cue, with no reply ready to start | Deactivate, activate idle | Microphone already stopped; output paused, then started |
-| Holding to speaking, after the stop cue, for a reply ready to start | Activate speaking, in place | None expected [Test] |
+| Holding to idle, after the stop cue, when no other cue remains and no reply is ready to start | Deactivate, activate idle | Microphone already stopped; output paused, then started |
+| Holding to speaking, after the stop cue, for a reply ready to start, with Pause Other Audio on | Activate speaking, in place | None expected [Test] |
 | Holding to holding, at a press right after a hold, with Pause Other Audio changed | Activate holding with the new setting, in place | As for any press |
 | Sheet closes | Deactivate | Both stopped |
 
@@ -135,20 +135,26 @@ starting keeps its audio, and the recognizer finishes with it once it has
 started.
 
 A reply that arrived during the hold waits for two things: the falling taps to
-have played, and the message to be sent. What the session does in between
-depends on which comes last:
+have played, and the message to be sent. The session goes back to idle when
+nothing is held, said or played, so when no other cue remains: working taps
+queued behind the falling taps keep the hold's session until they have played
+too. What the reply starts from depends on which comes first:
 
-- The message is sent first. When the taps end the reply starts at once, on
-  the hold's session changed in place to speaking. There is no idle between
-  the two, and other audio the hold paused comes back with the idle after the
-  reply.
-- The taps end first, while the recognizer still works on its last result.
+- The reply can start before the session has gone idle: the message was sent
+  before the falling taps ended, or before a cue after them did. It starts at
+  once on the hold's session. With Pause Other Audio on, that session is
+  changed in place to speaking. There is no idle between the two, and other
+  audio the hold paused comes back with the idle after the reply. With the
+  setting off, a reply plays on the idle session, so the hold's session is
+  changed to idle and the reply plays on that.
+- The cues end first, while the recognizer still works on its last result.
   The session goes back to idle then, which gives the microphone back, and
   the reply starts from idle once the message is sent.
 
 Which of the two is the common one on an iPhone isn't known yet.
 
-With no reply waiting, the session goes back to idle when the taps end.
+With no reply waiting, the session goes back to idle when the falling taps
+have played and no other cue remains.
 
 **Failures.**
 
@@ -167,10 +173,12 @@ With no reply waiting, the session goes back to idle when the taps end.
   Otherwise, and after the retries, the session goes back to idle (deactivated
   first if it held other apps' audio). The reply stays queued until the next
   reply, a cue that has played, or the app coming to the foreground tries
-  again. A press drops it, as it drops every queued reply. If the output
-  engine had stopped itself under a cue at that moment, nothing would start it
-  again to finish the cue, so the cue is forgotten and doesn't keep the
-  session from idle; working taps among them play again later.
+  again. A press drops it, as it drops every queued reply. A cue still playing
+  at the refusal keeps the session until it has played. If the output engine
+  stops itself under that cue, before the refusal or after it, nothing starts
+  the engine again on a session iOS refused, so the cue would never finish: it
+  is forgotten and doesn't keep the session from idle, and working taps among
+  them play again later.
 - The microphone engine stops itself during a hold: restarted up to 3 times
   with the same recognizer, then the hold is cancelled.
 - A device change during a hold cancels it with the stop cue; between holds it
@@ -268,7 +276,9 @@ left alone here.
   `push-to-talk reply played`: `firstAudioMs` from the reply starting to its
   first audio reaching the player.
 - `push-to-talk output stopped` and `restarted`: the output engine stopped
-  itself; `source` says whether a session change or the hardware did it.
+  itself; `source` says whether a session change or the hardware did it. With
+  `refusedSession` it stopped on a session iOS had refused to change, and is
+  left stopped until the session is set up again.
 - `push-to-talk hold cancelled`: `reason`.
 
 Each hold also writes a `voice.timeline` session of its own, as before.

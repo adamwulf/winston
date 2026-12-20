@@ -41,7 +41,8 @@ final class PushToTalkAudio {
     private(set) var engineStarts = 0
     private var configurationWatcher: Task<Void, Never>?
     /// Called when the engine has stopped itself because the audio hardware changed, as it can
-    /// when the session's category changes. `restartEngine()` starts it again.
+    /// when the session's category changes. `restartEngine()` starts it again, unless iOS
+    /// refused the session's last change (`hasStoppedOnARefusedSession`).
     var onEngineStopped: (@MainActor () -> Void)?
 
     /// Builds the engine, without starting it or touching the session. Throws when the engine
@@ -63,7 +64,7 @@ final class PushToTalkAudio {
         configurationWatcher = Task { [weak self] in
             for await _ in configurationChanges {
                 guard let self else { return }
-                if self.hasStoppedItself {
+                if self.hasStoppedItself || self.hasStoppedOnARefusedSession {
                     self.onEngineStopped?()
                 }
             }
@@ -79,6 +80,14 @@ final class PushToTalkAudio {
     /// paused by `enter` or stopped by an interruption or `close()`.
     var hasStoppedItself: Bool {
         sessionState != nil && isEngineStopped
+    }
+
+    /// Whether the engine stopped on its own while the session may be active but isn't set up
+    /// for anything known, because iOS refused its last change. It isn't started again on a
+    /// session like that: the next `enter` sets the session up first. What it was playing is
+    /// lost, and the session may still hold other apps' audio.
+    var hasStoppedOnARefusedSession: Bool {
+        sessionState == nil && isSessionActive && isEngineStopped
     }
 
     /// Whether the engine is stopped rather than running or paused by `enter`: it stopped

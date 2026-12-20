@@ -1500,8 +1500,24 @@ public final class VoiceLoop {
 
     /// Push-to-talk's output engine stopped itself because the audio hardware changed, with no
     /// session change of the loop's under way: say AirPods connected. Starts it again, plays
-    /// again what it cut off, and carries on.
+    /// again what it cut off, and carries on. On a session iOS refused to change, it is left
+    /// stopped, and the session goes back to idle instead.
     private func pushToTalkOutputStopped(_ audio: PushToTalkAudio) {
+        if audio.hasStoppedOnARefusedSession {
+            // iOS refused the session's last change, as for a reply, so what it is set up for
+            // isn't known, and the engine isn't started again on it. The cues it stopped
+            // under, which were playing since before the refusal, never finish. Forgotten
+            // here, as when the refusal finds the engine already stopped, so they don't keep
+            // the session, which may hold other apps' audio, from going back to idle. Working
+            // taps among them play again later, and a refused reply stays queued.
+            Self.log.notice("push-to-talk output stopped", audio.logContext.merging(["source": "refusedSession"]) { $1 })
+            forgetUnfinishedPushToTalkCues()
+            if playbackRetry == nil {
+                // Otherwise the reply's next try sets the session up, or settles it.
+                settlePushToTalkSession()
+            }
+            return
+        }
         guard audio.hasStoppedItself else { return }
         do {
             try restartPushToTalkOutput(audio, source: "configurationChange")
@@ -2961,8 +2977,10 @@ public final class VoiceLoop {
     /// Starts the next reply on push-to-talk's output, with the session set up for speaking,
     /// once no hold is under way, the stop cue of the last one has played, and no interruption
     /// has the session. The session changes before the reply is rendered: a reply never starts
-    /// on a session that might then refuse it. It changes in place from what it is: a reply
-    /// that waited for a hold's stop cue starts on the hold's session, with no idle between.
+    /// on a session that might then refuse it. With Pause Other Audio on it changes in place
+    /// from what it is: a reply ready to start as a hold's stop cue ends starts on the hold's
+    /// session, with no idle between. With the setting off a reply plays on the idle session,
+    /// which the hold's session is then changed to.
     private func speakNextInPushToTalk(playbackRetries: Int) {
         guard state != .off, !isHoldUnderWay, !repliesInterrupted, playbackRetry == nil,
               !unfinishedCues.contains(where: { $0.cue == .listeningStopped }) else { return }

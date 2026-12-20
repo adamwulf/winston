@@ -3426,7 +3426,10 @@ struct PushToTalkAudioTests {
         #expect(bed.sessionCalls.count == duringTheReply.count + 2)
     }
 
-    @Test func aReplyRefusedWhileTheOutputHasStoppedUnderTheWorkingTapsStillGivesOtherAudioBack() async throws {
+    @Test(arguments: [false, true])
+    func aReplyRefusedAsTheOutputStopsUnderTheWorkingTapsStillGivesOtherAudioBack(
+        refusedBeforeTheStop: Bool
+    ) async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed, soundCues: true)
         defer { loop.stop() }
@@ -3447,26 +3450,44 @@ struct PushToTalkAudioTests {
         try await settle()
         #expect(bed.sessionState == .holding)
 
-        // The hardware changes under the working taps: the engine has stopped, and nothing
-        // has told the loop yet when a reply arrives, which iOS refuses.
-        engine.stop()
+        // From here on iOS refuses every change to the session.
         bed.sessionActivationError = TestFailure()
-        loop.speak("Done.")
+        if refusedBeforeTheStop {
+            // A reply arrives, which iOS refuses, while the taps still play: they keep the
+            // hold's session for as long as they do.
+            loop.speak("Done.")
+            #expect(bed.refusedSessionActivations == 1)
+            #expect(bed.sessionCalls.last == .activate(.holding, pausingOtherAudio: true))
+            #expect(loop.hasPlayedWorkingCue)
+            // Then the hardware changes under them: the engine stops, and says so.
+            engine.stop()
+            postConfigurationChange(for: engine)
+        } else {
+            // The hardware changes under the working taps: the engine has stopped, and
+            // nothing has told the loop yet when a reply arrives, which iOS refuses.
+            engine.stop()
+            loop.speak("Done.")
+        }
 
-        // The taps can't finish on a stopped engine, and nothing will start it for them. They
-        // don't keep the hold's session: it is given up, so other apps' audio comes back.
+        // The taps can't finish on a stopped engine, and nothing will start it for them on a
+        // session iOS refused. They don't keep the hold's session: it is given up, with no
+        // engine running, so other apps' audio comes back.
+        try #require(await eventually { bed.sessionCalls.last == .deactivate })
         #expect(bed.refusedSessionActivations == 2)
-        #expect(bed.sessionCalls.last == .deactivate)
         #expect(bed.sessionState == nil)
         #expect(bed.sessionDeactivationsWhileRunning == 0)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
         #expect(bed.systemVoiceTexts.isEmpty)
         // The taps are owed again.
         #expect(!loop.hasPlayedWorkingCue)
 
-        // Hearing of the stop later changes nothing.
-        postConfigurationChange(for: engine)
+        if !refusedBeforeTheStop {
+            // Hearing of the stop only now changes nothing.
+            postConfigurationChange(for: engine)
+        }
         try await settle()
         #expect(bed.sessionCalls.last == .deactivate)
+        #expect(bed.refusedSessionActivations == 2)
         #expect(bed.systemVoiceTexts.isEmpty)
         #expect(loop.canTalk)
 
