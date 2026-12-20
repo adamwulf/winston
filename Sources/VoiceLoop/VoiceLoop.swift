@@ -1030,7 +1030,8 @@ public final class VoiceLoop {
     /// Plays `cue` through the loop's engine, mixed with any reply being spoken, so echo
     /// cancellation keeps it out of what is heard. It doesn't change `state`. Plays only while
     /// the loop is listening or speaking: does nothing while off, starting, or rebuilding the
-    /// engine. A cue still playing finishes first. Returns whether it plays.
+    /// engine. A cue still playing finishes first, except that push-to-talk's 👍 has its own
+    /// player for immediate feedback. Returns whether it plays.
     ///
     /// In push-to-talk it plays between holds and with a reply, and not while the button is
     /// held: nothing sounds while the microphone is open. This doesn't keep the working taps
@@ -1057,7 +1058,7 @@ public final class VoiceLoop {
             guard !isHoldUnderWay else { return false }
             return playOnPushToTalkOutput(cue, leadIn: leadIn) != nil
         }
-        guard playsSoundCues, let pipeline, pipeline.engine.isRunning else { return false }
+        guard cue != .pushToTalkThumbsUp, playsSoundCues, let pipeline, pipeline.engine.isRunning else { return false }
         lastCueID += 1
         let id = lastCueID
         unfinishedCues.append((id, cue))
@@ -1576,7 +1577,8 @@ public final class VoiceLoop {
             throw error
         }
         Self.log.notice("push-to-talk output restarted", audio.logContext)
-        for (id, cue) in interruptedCues where cue != .agentWorking {
+        // Tap feedback only makes sense at the tap. Never repeat it on a restart.
+        for (id, cue) in interruptedCues where cue != .agentWorking && cue != .pushToTalkThumbsUp {
             // A new engine's output takes a moment to reach the speaker.
             let leadIn = cue == .listeningStarted ? Self.startCueDelay / .seconds(1) : 0
             let replayed = playOnPushToTalkOutput(cue, leadIn: leadIn)
@@ -1590,8 +1592,8 @@ public final class VoiceLoop {
         }
     }
 
-    /// Plays `cue` on push-to-talk's output after `leadIn` seconds of silence, behind any cue
-    /// still playing there, restoring the output first if it has stopped. Returns the cue's
+    /// Plays `cue` on push-to-talk's output after `leadIn` seconds of silence,
+    /// restoring the output first if it has stopped. Returns the cue's
     /// ID, or nil if it doesn't play: sound cues are off, or the output can't play, as during
     /// a call.
     private func playOnPushToTalkOutput(_ cue: SoundCue, leadIn: Double = 0) -> Int? {
@@ -1618,7 +1620,7 @@ public final class VoiceLoop {
         // Forgotten first, so their completions, which stopping the player sends, don't count
         // them as played.
         forgetUnfinishedPushToTalkCues()
-        pushToTalkAudio?.cuePlayer.stop()
+        pushToTalkAudio?.stopCues()
     }
 
     /// Forgets the cues on push-to-talk's output that hadn't finished: a press cut them off,
@@ -3397,11 +3399,10 @@ public final class VoiceLoop {
     /// cut off wait to play again in full through `updateWorkingCue()`.
     private func cutOffCues(on cuePlayer: AVAudioPlayerNode, where isCutOff: (SoundCue) -> Bool) -> [SoundCue]? {
         guard unfinishedCues.contains(where: { isCutOff($0.cue) }) else { return nil }
-        let otherCues = unfinishedCues.map(\.cue).filter { !isCutOff($0) }
-        // For the echo log: the cut-off is known here, before any completion reports it. A
-        // copy, not a new array.
-        let cutOff = unfinishedCues
-        unfinishedCues = []
+        // The separate 👍 player keeps going when a reply cuts off the working taps.
+        let cutOff = unfinishedCues.filter { $0.cue != .pushToTalkThumbsUp }
+        unfinishedCues.removeAll { $0.cue != .pushToTalkThumbsUp }
+        let otherCues = cutOff.map(\.cue).filter { !isCutOff($0) }
         let stopStarted = TimelineClock.now()
         cuePlayer.stop()
         echo.cuesCutOff(cutOff, stopStarted: stopStarted, stopEnded: TimelineClock.now())
