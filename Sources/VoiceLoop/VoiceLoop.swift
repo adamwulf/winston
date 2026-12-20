@@ -1018,7 +1018,8 @@ public final class VoiceLoop {
     /// engine. A cue still playing finishes first. Returns whether it plays.
     ///
     /// In push-to-talk it plays between holds and with a reply, and not while the button is
-    /// held: nothing sounds while the microphone is open.
+    /// held: nothing sounds while the microphone is open. This doesn't keep the working taps
+    /// from a reply: `updateWorkingCue()` does, which is how the loop plays them.
     @discardableResult
     public func play(_ cue: SoundCue) -> Bool {
         // The working cue starts once the reply before it is out of the pitch shift.
