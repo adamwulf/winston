@@ -161,7 +161,8 @@ struct InterruptionTests {
         try await loop.start()
         defer { loop.stop() }
         loop.beginTalking()
-        try #require(await eventually { loop.hasRunningPipeline })
+        // The recording begins while the recognizer is still starting.
+        try #require(await eventually { loop.hasRunningPipeline && bed.startedRecognizer != nil })
         #expect(bed.sessionState == .holding)
         let recognizer = try #require(bed.startedRecognizer)
         let microphone = try #require(bed.audio.engines.last)
@@ -205,10 +206,33 @@ struct InterruptionTests {
         #expect(await eventually { bed.systemVoiceTexts == [longPreview, "Next."] })
     }
 
+    @Test func pushToTalksWorkingTapsCutOffByAnInterruptionPlayAgainOnceItEnds() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop(soundCues: true)
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+        // Nothing renders, so the taps haven't sounded when the call comes in.
+        bed.audio.rendersAutomatically = false
+        defer { bed.audio.rendersAutomatically = true }
+        loop.isAgentWorking = true
+        #expect(loop.hasPlayedWorkingCue)
+
+        loop.handleInterruption(.began)
+        // Cut off unheard, so they are owed again.
+        #expect(!loop.hasPlayedWorkingCue)
+        loop.handleInterruption(.ended(shouldResume: true))
+
+        #expect(loop.hasPlayedWorkingCue)
+        bed.audio.rendersAutomatically = true
+        #expect(await cuesPlayOut(on: bed))
+        #expect(bed.audio.playedFrames > 0)
+    }
+
     @Test func theLiveSessionIsSetUpForEachPushToTalkState() throws {
         let session = AVAudioSession.sharedInstance()
         let live = PushToTalkSession.live
-        defer { live.deactivate() }
+        defer { try? live.deactivate() }
 
         // Idle only plays, mixed with other apps' audio.
         try live.activate(.idle, true)

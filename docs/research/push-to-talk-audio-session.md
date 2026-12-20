@@ -82,29 +82,48 @@ Two engines and one session state machine, all push-to-talk only.
 | Holding | `.playAndRecord`, `.default`, `[.defaultToSpeaker, .allowBluetoothA2DP]` | Paused | On |
 
 With Pause Other Audio off, speaking is the idle session (no call at all) and
-a hold adds `.mixWithOthers`.
+a hold adds `.mixWithOthers`. A hold keeps the setting it began with, and a
+change applies from the next reply or hold.
+
+Once the session has paused or turned down other apps' audio, it owes them a
+deactivation, however it is changed in place afterwards: the next idle pays
+it. So does an idle that follows a change iOS refused, since what the session
+is set up for isn't known then.
 
 | Change | Session calls | Engine |
 |---|---|---|
-| Sheet opens | Activate idle | Output starts; a recognizer is made ahead |
+| Sheet opens | Activate idle (after ending a hands-free stop cue still playing, and deactivating its session) | Output starts; a recognizer is made ahead |
 | Idle to speaking | Activate speaking, in place, before the reply is rendered | None expected [Test] |
 | Speaking to idle, 500 ms after the last reply | Deactivate, activate idle | Output paused, then started |
 | To holding, at a press | Activate holding, in place | Microphone engine starts; output restarted if the change stopped it |
 | Holding to idle, after the stop cue | Deactivate, activate idle | Microphone already stopped; output paused, then started |
 | Sheet closes | Deactivate | Both stopped |
 
-**A press.** The session changes to holding, the rising taps play on the
-output engine, and meanwhile the recognizer made ahead is taken, the
-microphone engine starts and the recognizer starts, all behind the closed
-gate. When the taps' completion comes back, the gate opens 60 ms later. With
-sound cues off the gate opens at the touch. If the session change stopped the
-output engine, it is restarted and the taps wait 330 ms for its output, as
-the hands-free start cue does on a new engine.
+**A press.** The session changes to holding and the recognizer made ahead is
+taken. If it isn't ready yet, as while the speech model installs, the press
+waits for it here. Then the microphone engine starts, behind the closed gate,
+and only then do the rising taps play on the output engine: they never say
+"go" before the microphone runs. The recognizer starts while they play and
+reads what the microphone has queued for it. When the taps' completion comes
+back, the gate opens 60 ms later. With sound cues off the gate opens at the
+touch. If the session change stopped the output engine, it is restarted and
+the taps wait 330 ms for its output, as the hands-free start cue does on a new
+engine.
+
+The microphone starts before the taps, so its start time is part of the wait
+from touch to taps (`microphoneMs` below). If that proves too long on the
+iPhone, the alternative is to schedule the taps first and start the microphone
+under them, at the risk of the taps ending before it runs.
 
 **A release.** The gate closes at the release time. The microphone runs on
-until its tap has delivered that moment (polled every 5 ms, 300 ms at most),
-then stops; 250 ms of silence go to the recognizer, and the falling taps play.
-When they have played the session goes back to idle.
+until its tap has handed the analyzer the buffer that moment fell in (polled
+every 5 ms, 300 ms at most), then stops; 250 ms of silence go to the
+recognizer, and the falling taps play. Words count only if they start before
+the release: the rest of that buffer is muted and left out, like the silence.
+A hold released while its recognizer is still starting keeps its audio, and
+the recognizer finishes with it once it has started. When the taps have
+played the session goes back to idle, and only then does a waiting reply
+start.
 
 **Failures.**
 
@@ -114,7 +133,13 @@ When they have played the session goes back to idle.
 - A press that can't start (session, microphone or recognizer): push-to-talk
   ends and the app says why, as when hands-free can't start.
 - The output engine stops itself: restarted in place, up to 8 times in 10 s; a
-  reply cut off starts over and unfinished cues play again.
+  reply cut off starts over and unfinished cues play again. If it won't start
+  again, the session still goes back to idle once nothing is held, so other
+  apps' audio comes back; the reply stays queued for the next attempt.
+- A reply the session refuses: retried three times if Siri has the audio.
+  Otherwise, and after the retries, the session goes back to idle (deactivated
+  first if it held other apps' audio) and the reply stays queued for the next
+  reply, cue or press, or the app coming to the foreground.
 - The microphone engine stops itself during a hold: restarted up to 3 times
   with the same recognizer, then the hold is cancelled.
 - A device change during a hold cancels it with the stop cue; between holds it
@@ -144,7 +169,7 @@ None of these can be learned from the tests.
 
 | # | Do | Expect |
 |---|---|---|
-| 1 | Press and talk, on the speaker | Taps, then recording; how long from touch to taps, and to the end of the taps (`sessionMs`, `sincePressMs` below) |
+| 1 | Press and talk, on the speaker | Taps, then recording; how long from touch to taps (`microphoneMs` below), and to the end of the taps (`sincePressMs`) |
 | 2 | Sheet open, not holding: "Hey Siri" and the side button | Siri answers; Winston's replies work again after her |
 | 3 | Sheet open, not holding, Music playing | Music at full volume and quality; no microphone indicator |
 | 4 | A reply arrives with Music, then with a podcast | Music turns down, the podcast pauses; both come back half a second after the reply |
@@ -175,6 +200,15 @@ None of these can be learned from the tests.
 7. **App Store.** A silent engine that keeps an app alive can be rejected in
    review. Only matters if Winston is ever distributed that way.
 
+## Known issue, older than this change
+
+Coming back to the foreground during an interruption clears push-to-talk's
+"replies interrupted" mark before the output is known to be back. If that
+attempt fails and iOS then ends the interruption saying not to resume, the
+queued replies aren't dropped, and a later reply can be followed by stale
+ones. Both reviewers of this change found it; it is in `main` as well and was
+left alone here.
+
 ## Reading a device log
 
 `grep label=voice.loop`:
@@ -182,9 +216,14 @@ None of these can be learned from the tests.
 - `push-to-talk session changed`: `from`, `to` and `ms`, how long the session
   call and any engine restart took, with the session's category and route.
 - `push-to-talk session change failed`: the same, with the error.
-- `push-to-talk microphone started`: `sessionMs` from the press reaching the
-  loop to the session being ready, `microphoneMs` to the recognizer having
-  started.
+- `push-to-talk session deactivation failed`: iOS reported the deactivation
+  as failed. If other apps' audio didn't come back after a reply or a hold,
+  look for this line first.
+- `push-to-talk microphone started`: from the press reaching the loop,
+  `sessionMs` to the session being ready, `recognizerMs` to the recognizer
+  being in hand (the same, unless the press waited for it), and
+  `microphoneMs` to the microphone engine running. The taps start right
+  after.
 - `push-to-talk recording began`: `sincePressMs` from the touch to the gate
   opening. With sound cues on this includes the taps (170 ms) and their 60 ms
   tail.

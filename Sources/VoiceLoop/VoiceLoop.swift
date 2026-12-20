@@ -322,11 +322,10 @@ public final class VoiceLoop {
     /// opens until it closes. Nil in hands-free mode, while off, and if the engine couldn't be
     /// made.
     @ObservationIgnored private var pushToTalkAudio: PushToTalkAudio?
-    /// The hold being recorded: its microphone and recognizer, from when the recognizer has
-    /// started until the recording is closed, a moment after the release. Nil between holds.
+    /// The hold being recorded: its microphone and recognizer, from when the microphone runs
+    /// until the recording is closed, a moment after the release. The recognizer may still be
+    /// starting. Nil between holds.
     @ObservationIgnored private var hold: HoldCapture?
-    /// A hold's microphone, already running while its recognizer starts.
-    @ObservationIgnored private var startingHold: HoldCapture?
     /// Bumped by each press and by whatever ends a hold, so a hold's start that one of them
     /// overtook gives up.
     @ObservationIgnored private var holdID = 0
@@ -495,12 +494,15 @@ public final class VoiceLoop {
         }
         if isPushToTalk {
             try await environment.requestPermissions()
-            guard run == runID else { return }
+            // Turning push-to-talk off meanwhile abandons the start, as `stop()` does.
+            guard run == runID, isPushToTalk else { return }
             if state == .off {
                 state = .listening(partial: "")
             }
             openPushToTalk()
             speakNextIfIdle()
+            // The agent may have started working before the sheet opened.
+            updateWorkingCue()
             return
         }
         // Only hands-free listening follows the mute.
@@ -1344,7 +1346,9 @@ public final class VoiceLoop {
             tearDown(.stop)
             state = .listening(partial: "")
             openPushToTalk()
-        } else if !isPushToTalk && state != .off && pipeline == nil {
+            updateWorkingCue()
+        } else if !isPushToTalk && (state != .off || isStarting) && pipeline == nil {
+            // Leaving push-to-talk ends it, also while it is still starting: the start gives up.
             tearDown(.stop)
         }
         sentTranscript = nil
@@ -1355,7 +1359,7 @@ public final class VoiceLoop {
     /// Whether a hold is held, starting, or closing its recording: the microphone is open, or
     /// about to be.
     private var isHoldUnderWay: Bool {
-        isTalking || hold != nil || startingHold != nil
+        isTalking || hold != nil
     }
 
     // MARK: Push-to-talk audio
@@ -1366,6 +1370,14 @@ public final class VoiceLoop {
     /// the next reply, cue or press, the end of an interruption, and the app coming to the
     /// foreground try again.
     private func openPushToTalk() {
+        if closingPipeline != nil {
+            // Hands-free listening stopped a moment ago and is still playing its stop cue, on
+            // an engine and a session of its own. Both end here: its timer would deactivate
+            // the session under push-to-talk, and other apps get back the audio it took before
+            // push-to-talk sets the session up as idle.
+            endClosingPipeline()
+            Self.deactivateAudioSession()
+        }
         #if os(iOS)
         observeAudioSessionForLogs()
         #endif
@@ -1466,6 +1478,8 @@ public final class VoiceLoop {
             try restartPushToTalkOutput(audio, source: "configurationChange")
         } catch {
             Self.log.warning("restarting push-to-talk's output failed", error.logContext(audio.logContext))
+            // Nothing plays now, so other apps' audio comes back. A reply cut off stays queued.
+            settlePushToTalkSession()
             return
         }
         speakNextIfIdle()
@@ -1542,14 +1556,20 @@ public final class VoiceLoop {
     /// recording they would sound in, and a release that overtakes its own start cue.
     private func cutOffPushToTalkCues() {
         guard !unfinishedCues.isEmpty else { return }
-        if unfinishedCues.contains(where: { $0.cue == .agentWorking }) {
-            // The taps play again in full after the hold, if the agent is still working.
-            hasPlayedWorkingCue = false
-        }
         // Forgotten first, so their completions, which stopping the player sends, don't count
         // them as played.
-        unfinishedCues = []
+        forgetUnfinishedPushToTalkCues()
         pushToTalkAudio?.cuePlayer.stop()
+    }
+
+    /// Forgets the cues on push-to-talk's output that hadn't finished: a press cut them off,
+    /// or an interruption or the audio services restarting stopped the engine under them.
+    /// Working taps among them play again in full later, if the agent is still working.
+    private func forgetUnfinishedPushToTalkCues() {
+        if unfinishedCues.contains(where: { $0.cue == .agentWorking }) {
+            hasPlayedWorkingCue = false
+        }
+        unfinishedCues = []
     }
 
     /// A cue has played to its end on push-to-talk's output, at `endedAt` (host time): a hold
@@ -1571,12 +1591,14 @@ public final class VoiceLoop {
     /// Returns push-to-talk's session to idle once nothing is held, said or played: at once
     /// after a hold, which gives the microphone back to Siri and other apps, and
     /// `idleSessionDelay` after a reply. Idle brings other apps' audio back. Call it whenever
-    /// a hold, a reply or a cue has ended; it does nothing while one is still under way.
+    /// a hold, a reply or a cue has ended, and when one couldn't play; it does nothing while
+    /// one is still under way. A session iOS refused to change goes back to idle too, at once:
+    /// what it is set up for isn't known, and it may still hold other apps' audio.
     private func settlePushToTalkSession() {
         idleSession?.cancel()
         idleSession = nil
-        guard let sessionState = pushToTalkAudio?.sessionState, sessionState != .idle, isPushToTalkQuiet else { return }
-        guard sessionState == .speaking else {
+        guard let audio = pushToTalkAudio, audio.isAwayFromIdle, isPushToTalkQuiet else { return }
+        guard audio.sessionState == .speaking else {
             enterIdlePushToTalkSession()
             return
         }
@@ -1612,7 +1634,7 @@ public final class VoiceLoop {
         // The session went with the services, so there is none to give up or change.
         pushToTalkAudio?.interrupted()
         silence(consumingEcho: false, reason: "mediaServicesReset")
-        unfinishedCues = []
+        forgetUnfinishedPushToTalkCues()
         pushToTalkAudio?.close()
         pushToTalkAudio = nil
         cancelHold(reason: "mediaServicesReset", playingStopCue: false)
@@ -1654,11 +1676,14 @@ public final class VoiceLoop {
         spareRecognizer = Task { recognizer }
     }
 
-    /// Starts the hold pressed as `id`: sets the session up to record, plays the start cue, and
-    /// meanwhile starts the microphone and the recognizer behind the closed gate, so the
-    /// recording begins the moment the cue has played. Without a cue it begins at the touch.
-    /// Gives up quietly if the hold ends first. If it can't start, push-to-talk stops and
-    /// `onPushToTalkStartFailed` says why.
+    /// Starts the hold pressed as `id`: sets the session up to record, and once it has a
+    /// recognizer (one is made ahead, so normally at once) starts the microphone behind the
+    /// closed gate. Only then does the start cue play, so it never says "go" before the
+    /// microphone runs, and the recording begins the moment the cue has played. Without a cue
+    /// it begins at the touch. The recognizer starts meanwhile and reads what the microphone
+    /// has queued for it, so a hold released before the recognizer has started is still
+    /// heard. Gives up quietly if the hold ends first. If it can't start, push-to-talk stops
+    /// and `onPushToTalkStartFailed` says why.
     private func startHold(_ id: Int) async {
         guard holdID == id, isTalking, let press else { return }
         do {
@@ -1673,56 +1698,20 @@ public final class VoiceLoop {
             cutOffPushToTalkCues()
             microphoneGate.endHold()
             holdOpened = nil
-            // On an engine the session change has just restarted, the cue waits for its output.
-            let restarted = (pushToTalkAudio?.engineStarts ?? 0) != startsBefore
-            holdStartCue = playOnPushToTalkOutput(.listeningStarted, leadIn: restarted ? Self.startCueDelay / .seconds(1) : 0)
-            if holdStartCue == nil {
-                openHold(at: Self.holdStart(pressedAt: press.pressed, now: TimelineClock.now()))
-            }
             let recognizer = try await takeRecognizer()
             guard holdID == id else {
                 keepForNextPress(recognizer)
                 return
             }
-            let capture = try HoldCapture(
-                analyzerFormat: recognizer.audioFormat,
-                session: id,
-                microphoneGate: microphoneGate,
-                environment: environment
-            )
-            capture.onEngineStopped = { [weak self, weak capture] in
-                guard let self, let capture else { return }
-                self.holdMicrophoneStopped(capture, source: "configurationChange")
-            }
-            // When `recognizer.start(inputs:)` was called and returned, for the timeline log.
-            var recognizerStart = (called: UInt64(0), returned: UInt64(0))
-            do {
-                try capture.start()
-                startingHold = capture
-                // Microphone buffers queue in `capture.inputs` until the recognizer starts reading.
-                recognizerStart.called = TimelineClock.now()
-                try await recognizer.start(inputs: capture.inputs)
-                recognizerStart.returned = TimelineClock.now()
-            } catch {
-                capture.stop()
-                if startingHold === capture {
-                    startingHold = nil
-                }
-                await recognizer.cancel()
-                throw error
-            }
-            guard holdID == id else {
-                // Whatever ended the hold has stopped its microphone.
-                await recognizer.cancel()
-                return
-            }
-            startingHold = nil
+            let recognizerReady = TimelineClock.now()
+            let capture = try startedHoldCapture(for: recognizer, session: id)
             capture.recognizer = recognizer
             hold = capture
             Self.log.notice("push-to-talk microphone started", capture.formatContext.merging([
                 "devices": environment.audioDevices().logDescription,
                 "sessionMs": "\(TimelineClock.milliseconds(from: press.received, to: sessionReady))",
-                "microphoneMs": "\(TimelineClock.milliseconds(from: press.received, to: recognizerStart.returned))",
+                "recognizerMs": "\(TimelineClock.milliseconds(from: press.received, to: recognizerReady))",
+                "microphoneMs": "\(TimelineClock.milliseconds(from: press.received, to: TimelineClock.now()))",
             ]) { $1 })
             capture.timeline.started(
                 echoCancellation: false,
@@ -1730,10 +1719,46 @@ public final class VoiceLoop {
                 tapFramesRequested: Pipeline.tapBufferSize,
                 analyzerRate: recognizer.audioFormat.sampleRate
             )
-            capture.timeline.recognizerStarted(called: recognizerStart.called, returned: recognizerStart.returned)
+            // The engine started before anything watched it for the loop.
+            if !capture.engine.isRunning {
+                holdMicrophoneStopped(capture, source: "startCheck")
+                // A microphone that won't start again has cancelled the hold.
+                guard hold === capture else { return }
+            }
+            // The microphone runs, so the cue can say so. On an engine the session change has
+            // just restarted, the cue waits for its output.
+            let restarted = (pushToTalkAudio?.engineStarts ?? 0) != startsBefore
+            holdStartCue = playOnPushToTalkOutput(.listeningStarted, leadIn: restarted ? Self.startCueDelay / .seconds(1) : 0)
+            if holdStartCue == nil {
+                openHold(at: Self.holdStart(pressedAt: press.pressed, now: TimelineClock.now()))
+            }
+            // Microphone buffers queue in `capture.inputs` until the recognizer reads them. In
+            // a task of its own, which a release meanwhile waits for too (`finishRecording`).
+            let called = TimelineClock.now()
+            let starting = Task { try await recognizer.start(inputs: capture.inputs) }
+            capture.recognizerStart = starting
+            do {
+                try await starting.value
+            } catch {
+                if hold === capture, holdID != id {
+                    // Released a moment ago and still waiting for its last audio, which
+                    // nothing can hear now: it ends here, with its stop cue.
+                    discardHoldRecording()
+                    holdEnded(playingStopCue: true)
+                }
+                throw error
+            }
+            guard hold === capture || release?.capture === capture else {
+                // The hold was dropped meanwhile, and its microphone stopped.
+                await recognizer.cancel()
+                return
+            }
+            capture.timeline.recognizerStarted(called: called, returned: TimelineClock.now())
             capture.listener = Task { [weak self] in
                 await self?.listen(to: recognizer, in: capture)
             }
+            // A hold released and closed meanwhile only has its results read.
+            guard hold === capture else { return }
             capture.tasks = [Task { [weak self, weak capture] in
                 while true {
                     do {
@@ -1746,11 +1771,6 @@ public final class VoiceLoop {
                     self.poll(capture)
                 }
             }]
-            // The engine started before anything watched it for the loop.
-            if !capture.engine.isRunning {
-                holdMicrophoneStopped(capture, source: "startCheck")
-            }
-            holdRecordingBegan()
         } catch {
             guard holdID == id else { return }
             Self.log.error("starting push-to-talk failed", error.logContext())
@@ -1760,8 +1780,35 @@ public final class VoiceLoop {
         }
     }
 
-    /// The hold's recording begins at `hostTime`: the gate lets the microphone through from
-    /// then on. Only once per hold.
+    /// A hold's microphone for `recognizer`, running behind the gate. Throws if it can't be
+    /// made or started; the recognizer, which never started, is then given up.
+    private func startedHoldCapture(for recognizer: any Recognizer, session: Int) throws -> HoldCapture {
+        do {
+            let capture = try HoldCapture(
+                analyzerFormat: recognizer.audioFormat,
+                session: session,
+                microphoneGate: microphoneGate,
+                environment: environment
+            )
+            capture.onEngineStopped = { [weak self, weak capture] in
+                guard let self, let capture else { return }
+                self.holdMicrophoneStopped(capture, source: "configurationChange")
+            }
+            do {
+                try capture.start()
+            } catch {
+                capture.stop()
+                throw error
+            }
+            return capture
+        } catch {
+            Task { await recognizer.cancel() }
+            throw error
+        }
+    }
+
+    /// The hold's recording begins at `hostTime`: the gate lets the microphone, which is
+    /// running by now, through from then on. Only once per hold.
     private func openHold(at hostTime: UInt64) {
         guard isTalking, holdOpened == nil else { return }
         holdStartCue = nil
@@ -1770,8 +1817,7 @@ public final class VoiceLoop {
         holdRecordingBegan()
     }
 
-    /// Called when the gate has opened and when the microphone and recognizer have started:
-    /// once both have, the hold is being recorded.
+    /// The gate has opened: the hold is being recorded.
     private func holdRecordingBegan() {
         guard let hold, let holdOpened, let press, isTalking, !isRecordingHold else { return }
         isRecordingHold = true
@@ -1811,7 +1857,7 @@ public final class VoiceLoop {
     /// has heard. If it won't start, or keeps stopping, a hold still held is cancelled, and one
     /// already released is sent with what it has. `source` says what noticed, for the logs.
     private func holdMicrophoneStopped(_ capture: HoldCapture, source: String) {
-        guard hold === capture || startingHold === capture, !capture.isStopped else { return }
+        guard hold === capture, !capture.isStopped else { return }
         #if os(macOS)
         // On the Mac a change of the default input or output shows here too.
         if stopIfDevicesChanged(source: "configurationChange") {
@@ -1830,16 +1876,23 @@ public final class VoiceLoop {
         }
     }
 
-    /// Lets a released hold's microphone run on until its tap has delivered the audio captured
-    /// up to the release, which reaches it a buffer or so later, and then closes the recording.
-    /// Gives up waiting after `holdDrainLimit`, or if the microphone stops.
+    /// Lets a released hold's microphone run on until its tap has handed the analyzer the
+    /// audio captured up to the release, which reaches it a buffer or so later, and then closes
+    /// the recording. Gives up waiting after `holdDrainLimit`, or if the microphone stops.
     private func drain(_ capture: HoldCapture) {
         let deadline = ContinuousClock.now + Self.holdDrainLimit
         holdDrain = Task { [weak self] in
             while true {
                 guard let self, !Task.isCancelled, self.hold === capture else { return }
-                if !capture.engine.isRunning || self.microphoneGate.takeHeldThrough() != nil
-                    || ContinuousClock.now >= deadline {
+                if capture.releasedAt == nil {
+                    capture.releasedAt = self.microphoneGate.takeHeldThrough()
+                }
+                // The gate says where the hold ended as the tap reaches that buffer; the
+                // analyzer has the buffer a moment later.
+                if let releasedAt = capture.releasedAt, capture.deliveredAudio >= releasedAt {
+                    break
+                }
+                if !capture.engine.isRunning || ContinuousClock.now >= deadline {
                     break
                 }
                 do {
@@ -1862,7 +1915,8 @@ public final class VoiceLoop {
 
     /// Stops a released hold's microphone and lets its recognizer finish with what it
     /// captured, followed by a short silence: the hold is then `release`, waiting for its last
-    /// results.
+    /// results. The caller ends the hold next (`holdEnded`), or starts another, and only that
+    /// lets a reply play, after the stop cue.
     private func endRecording(of capture: HoldCapture) {
         guard hold === capture else { return }
         holdDrain?.cancel()
@@ -1872,27 +1926,26 @@ public final class VoiceLoop {
         for holdStart in microphoneGate.takeHoldStarts() {
             capture.timeline.holdAudioStarted(holdStart)
         }
+        // Where the release fell, if the tap got that far, also before the gate forgets it.
+        let releasedAt = capture.releasedAt ?? microphoneGate.takeHeldThrough()
         capture.stop(trailingSilence: Self.trailingSilence)
         // What its tap recorded since the last poll, now that the tap is gone.
         capture.timeline.writeRecorded()
         microphoneGate.endHold()
         guard let recognizer = capture.recognizer else { return }
-        finishRecording(capture, recognizer: recognizer)
+        finishRecording(capture, recognizer: recognizer, releasedAt: releasedAt)
         if capture.resultsEnded {
-            // Its results are over already, so no last result is coming.
-            sendHeldUtterance(trigger: "resultsEnded")
+            // Its results are over already, so no last result is coming. Sent as it is,
+            // without starting a reply here, ahead of the stop cue.
+            yieldHeldUtterance(trigger: "resultsEnded")
+            updateListeningState()
         }
     }
 
-    /// Stops a hold's microphone and recognizer, held or still starting, keeping nothing of
-    /// what they heard.
+    /// Stops a hold's microphone and recognizer, keeping nothing of what they heard.
     private func discardHoldRecording() {
         holdDrain?.cancel()
         holdDrain = nil
-        if let startingHold {
-            self.startingHold = nil
-            startingHold.stop()
-        }
         if let capture = hold {
             hold = nil
             for holdStart in microphoneGate.takeHoldStarts() {
@@ -1958,12 +2011,20 @@ public final class VoiceLoop {
         settlePushToTalkSession()
     }
 
-    /// Keep words from the recording only, excluding the silence appended as it closed.
-    /// Read through the last result, with a timeout if the recognizer stalls.
-    private func finishRecording(_ capture: HoldCapture, recognizer: any Recognizer) {
-        transcript.close(at: capture.fedAudio.time)
+    /// Keep words from the hold only: up to `releasedAt`, where it was released on the
+    /// analyzer's timeline, which leaves out the rest of the buffer the release fell in, muted,
+    /// and the silence appended as the recording closed. Without it (the microphone never
+    /// reached the release), up to the end of what the microphone fed. Read through the last
+    /// result, with a timeout if the recognizer stalls.
+    private func finishRecording(_ capture: HoldCapture, recognizer: any Recognizer, releasedAt: CMTime?) {
+        let fed = capture.fedAudio.time
+        transcript.close(at: releasedAt.map { min($0, fed) } ?? fed)
         let finalizing = Task { [weak self] in
             do {
+                // A hold released while its recognizer was still starting: it finishes once it
+                // has started, with the audio that queued for it meanwhile.
+                try await capture.recognizerStart?.value
+                try Task.checkCancellation()
                 try await recognizer.finish()
             } catch {
                 guard !Task.isCancelled else { return }
@@ -2411,7 +2472,7 @@ public final class VoiceLoop {
                 // First, so nothing below takes the session for one it can still change.
                 pushToTalkAudio?.interrupted()
                 silence(consumingEcho: false, reason: "interrupted")
-                unfinishedCues = []
+                forgetUnfinishedPushToTalkCues()
                 // A hold never starts recording again by itself: the next press does.
                 cancelHold(reason: "interruption", playingStopCue: false)
             case .ended(let shouldResume):
@@ -2864,9 +2925,18 @@ public final class VoiceLoop {
                 retryReplyPlayback(remaining: playbackRetries)
             }
             #endif
+            if playbackRetry == nil {
+                // No retry is coming. The reply stays queued for the next reply, cue or press,
+                // or the app coming to the foreground, and meanwhile other apps get back the
+                // audio a hold or an earlier reply took.
+                settlePushToTalkSession()
+            }
             return
         }
-        guard let audio = pushToTalkAudio, audio.isPlayable, !speechQueue.isEmpty else { return }
+        guard let audio = pushToTalkAudio, audio.isPlayable, !speechQueue.isEmpty else {
+            settlePushToTalkSession()
+            return
+        }
         idleSession?.cancel()
         idleSession = nil
         let text = speechQueue.removeFirst()

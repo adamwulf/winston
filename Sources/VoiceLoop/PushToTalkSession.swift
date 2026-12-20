@@ -23,12 +23,14 @@ package struct PushToTalkSession: Sendable {
     /// apps' audio. Throws when iOS refuses, as while a call or Siri has the audio.
     package var activate: @MainActor @Sendable (_ state: PushToTalkSessionState, _ pausingOtherAudio: Bool) throws -> Void
     /// Deactivates the session and tells other apps, so audio it paused or turned down comes
-    /// back. iOS brings that audio back only at a deactivation.
-    package var deactivate: @MainActor @Sendable () -> Void
+    /// back. iOS brings that audio back only at a deactivation. Throws when iOS reports a
+    /// failure: the session was already inactive, as after an interruption, or audio was still
+    /// running.
+    package var deactivate: @MainActor @Sendable () throws -> Void
 
     package init(
         activate: @escaping @MainActor @Sendable (_ state: PushToTalkSessionState, _ pausingOtherAudio: Bool) throws -> Void,
-        deactivate: @escaping @MainActor @Sendable () -> Void
+        deactivate: @escaping @MainActor @Sendable () throws -> Void
     ) {
         self.activate = activate
         self.deactivate = deactivate

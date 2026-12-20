@@ -47,7 +47,9 @@ extension PushToTalkSession {
                 try session.setCategory(configuration.category, mode: configuration.mode, options: configuration.options)
                 try session.setActive(true)
             },
-            deactivate: { VoiceLoop.deactivateAudioSession() }
+            deactivate: {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
         )
         #else
         .none

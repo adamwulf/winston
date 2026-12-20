@@ -1,10 +1,14 @@
 @preconcurrency import AVFoundation
 import Speech
+import Synchronization
 
 /// The microphone for one push-to-talk hold: an engine with nothing but a tap on its input,
 /// feeding converted buffers to the analyzer. It has no player and no voice processing, so it
 /// starts quickly, and the microphone is in use only while it runs: from the press to a moment
 /// after the release. Replies and cues play on `PushToTalkAudio`'s engine, which never records.
+///
+/// The microphone runs before the recognizer has started: what it records meanwhile queues in
+/// `inputs`, so a hold released that early still has all of its audio.
 @MainActor
 final class HoldCapture {
     let engine: AVAudioEngine
@@ -13,11 +17,20 @@ final class HoldCapture {
     private let inputContinuation: AsyncStream<AnalyzerInput>.Continuation
     /// How far the microphone audio reaches, excluding the silence appended at the release.
     let fedAudio: FedAudioClock
+    /// `fedAudio` as of the last buffer the tap has handed to `inputs`.
+    private let delivered = DeliveredAudio()
     /// Whether the microphone has heard someone talking, from its loudness.
     let voiceActivity = VoiceActivity()
     /// The `voice.timeline` log for this hold.
     let timeline: VoiceTimeline
+    /// The recognizer reading `inputs`, from before it has started.
     var recognizer: (any Recognizer)?
+    /// The recognizer starting: over once it reads `inputs`, or with the error it failed with.
+    /// A hold released meanwhile waits for it before it lets the recognizer finish.
+    var recognizerStart: Task<Void, any Error>?
+    /// Where the hold was released on the analyzer's timeline, once the tap has reached that
+    /// moment. The buffer it fell in runs on past it, muted.
+    var releasedAt: CMTime?
     /// Reads the recognizer's results, also after the release has stopped the engine.
     var listener: Task<Void, Never>?
     var tasks: [Task<Void, Never>] = []
@@ -86,16 +99,40 @@ final class HoldCapture {
             onBus: 0,
             bufferSize: Pipeline.tapBufferSize,
             format: inputFormat,
-            block: Pipeline.microphoneTap(
-                converter: converter,
-                continuation: inputContinuation,
-                clock: fedAudio,
-                gate: microphoneGate,
-                voiceActivity: voiceActivity,
-                levels: micLevels,
-                timeline: timeline.microphone
+            block: Self.tap(
+                Pipeline.microphoneTap(
+                    converter: converter,
+                    continuation: inputContinuation,
+                    clock: fedAudio,
+                    gate: microphoneGate,
+                    voiceActivity: voiceActivity,
+                    levels: micLevels,
+                    timeline: timeline.microphone
+                ),
+                fedAudio: fedAudio,
+                delivered: delivered
             )
         )
+    }
+
+    /// Runs on the audio thread: `microphoneTap`, and then notes how far the audio it has
+    /// handed over reaches.
+    private nonisolated static func tap(
+        _ microphoneTap: @escaping AVAudioNodeTapBlock,
+        fedAudio: FedAudioClock,
+        delivered: DeliveredAudio
+    ) -> AVAudioNodeTapBlock {
+        { buffer, when in
+            microphoneTap(buffer, when)
+            delivered.set(fedAudio.time)
+        }
+    }
+
+    /// How far the audio in `inputs` reaches: like `fedAudio.time`, but only once the buffer
+    /// that brought it there is in `inputs`. The gate says where a hold ended before that
+    /// buffer is converted and handed over, so the release waits for this to get there.
+    var deliveredAudio: CMTime {
+        delivered.time(timescale: fedAudio.time.timescale)
     }
 
     func start() throws {
@@ -140,5 +177,19 @@ final class HoldCapture {
             "micFormat": "\(micFormat.sampleRate)/\(micFormat.channelCount)",
             "tapFormat": "\(tapFormat.sampleRate)/\(tapFormat.channelCount)",
         ]
+    }
+}
+
+/// How far the audio a hold's tap has handed to the analyzer's input reaches, in frames of the
+/// analyzer's format. Written on the audio thread, read on the main actor.
+private final class DeliveredAudio: Sendable {
+    private let frames = Atomic<Int64>(0)
+
+    func set(_ time: CMTime) {
+        frames.store(time.value, ordering: .relaxed)
+    }
+
+    func time(timescale: CMTimeScale) -> CMTime {
+        CMTime(value: frames.load(ordering: .relaxed), timescale: timescale)
     }
 }

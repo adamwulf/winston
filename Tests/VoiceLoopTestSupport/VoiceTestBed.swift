@@ -54,6 +54,9 @@ package final class VoiceTestBed {
 
     /// Runs while the loop waits for permission, for tests of what happens meanwhile.
     package var whenRequestingPermissions: @MainActor () async -> Void = {}
+    /// Runs while the loop waits for a recognizer to be made, as it does for the speech model
+    /// to install.
+    package var whenMakingRecognizer: @MainActor () async -> Void = {}
     /// Runs while the loop waits for a recognizer to start.
     package var whenRecognizerStarts: @MainActor () async -> Void = {}
 
@@ -72,6 +75,9 @@ package final class VoiceTestBed {
     package var sessionActivationError: (any Error)?
     /// How many activations the session refused.
     package private(set) var refusedSessionActivations = 0
+    /// When set, the session reports each deactivation as failed with it, after deactivating,
+    /// as iOS does when it finds audio still running.
+    package var sessionDeactivationError: (any Error)?
     /// How many times the session was deactivated while an engine was running. iOS refuses
     /// that, and other apps' audio then never comes back, so it must stay 0.
     package private(set) var sessionDeactivationsWhileRunning = 0
@@ -90,6 +96,7 @@ package final class VoiceTestBed {
                 }
             },
             makeRecognizer: { [self] in
+                await whenMakingRecognizer()
                 if let recognizerError {
                     throw recognizerError
                 }
@@ -145,6 +152,9 @@ package final class VoiceTestBed {
                     }
                     sessionCalls.append(.deactivate)
                     sessionState = nil
+                    if let sessionDeactivationError {
+                        throw sessionDeactivationError
+                    }
                 }
             )
         )

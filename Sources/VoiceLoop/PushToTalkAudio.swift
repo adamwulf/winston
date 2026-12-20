@@ -1,4 +1,6 @@
 @preconcurrency import AVFoundation
+import Logging
+import LogSupport
 
 /// What push-to-talk plays through while its sheet is open: one engine that only plays, running
 /// from when the sheet opens until it closes, so a reply or a cue starts at once, and the iOS
@@ -25,10 +27,10 @@ final class PushToTalkAudio {
     /// Whether the session may be active: from its first activation until it is deactivated or
     /// interrupted. It still is after iOS refused a change to it, though `sessionState` is nil.
     private var isSessionActive = false
-    /// Whether the session, as it is set up, has paused or turned down other apps' audio.
+    /// Whether the session has, or may have, paused or turned down other apps' audio since it
+    /// was last deactivated. A change made in place doesn't give that audio back, so this stays
+    /// set through every change until the deactivation that does.
     private var takesOtherAudio = false
-    /// The pause setting a hold's session was set up with.
-    private var holdPausesOtherAudio = false
     /// Whether `enter` paused the engine to deactivate the session, and hasn't started it since.
     private var isPausedForDeactivation = false
     /// How many times the engine has been started or started again. A cue played right after
@@ -76,10 +78,18 @@ final class PushToTalkAudio {
         sessionState != nil && !engine.isRunning && !isPausedForDeactivation
     }
 
+    /// Whether the session is, or may be, set up for something other than idle, so going back
+    /// to idle has something to undo. After iOS refused a change, what it is set up for isn't
+    /// known, and it counts until it is deactivated or set up as idle.
+    var isAwayFromIdle: Bool {
+        isSessionActive && sessionState != .idle
+    }
+
     /// Sets the session up for `state`, activating it if it isn't active, and starts the engine
     /// if it has yet to start, an interruption stopped it, or this paused it. Without
     /// `pausingOtherAudio` a reply leaves other apps' audio alone, so speaking is the same
-    /// session as idle. Does nothing for the state the session is in.
+    /// session as idle. Does nothing for the state the session is in: a hold keeps the
+    /// `pausingOtherAudio` it began with, and a new value applies from the next one.
     ///
     /// Throws when iOS refuses the session, as during a call, or the engine can't start; the
     /// session then counts as not set up, nothing plays, and the next call sets it up afresh.
@@ -87,35 +97,32 @@ final class PushToTalkAudio {
     /// (`hasStoppedItself`).
     func enter(_ requested: PushToTalkSessionState, pausingOtherAudio: Bool) throws {
         let state = requested == .speaking && !pausingOtherAudio ? .idle : requested
-        let isCurrent = state == sessionState && (state != .holding || pausingOtherAudio == holdPausesOtherAudio)
         let wasInactive = sessionState == nil
-        if !isCurrent {
-            if state == .idle, takesOtherAudio {
+        if state != sessionState {
+            if state == .idle, takesOtherAudio, isSessionActive {
                 engine.pause()
                 isPausedForDeactivation = true
-                session.deactivate()
-                isSessionActive = false
+                deactivateSession()
                 sessionState = nil
-                takesOtherAudio = false
             }
+            // Whether this change pauses or turns down other apps' audio.
+            let takes = state == .speaking || (state == .holding && pausingOtherAudio)
             do {
                 try session.activate(state, pausingOtherAudio)
             } catch {
                 // Whatever it was set up for, it may not be now. Other apps' audio it took is
-                // still taken, until a deactivation brings it back.
+                // still taken, and a refused change may have taken it too, until a
+                // deactivation brings it back.
                 sessionState = nil
+                if takes, isSessionActive {
+                    takesOtherAudio = true
+                }
                 throw error
             }
             isSessionActive = true
             sessionState = state
-            switch state {
-            case .idle:
-                takesOtherAudio = false
-            case .speaking:
+            if takes {
                 takesOtherAudio = true
-            case .holding:
-                takesOtherAudio = pausingOtherAudio
-                holdPausesOtherAudio = pausingOtherAudio
             }
         }
         if isPausedForDeactivation {
@@ -180,10 +187,24 @@ final class PushToTalkAudio {
         engine.stop()
         isPausedForDeactivation = false
         if isSessionActive {
-            session.deactivate()
+            deactivateSession()
+        }
+        sessionState = nil
+        takesOtherAudio = false
+    }
+
+    /// Gives the session up. A failure is only logged, since there is nothing more to do: iOS
+    /// reports one when it finds audio still running, and then other apps' audio may not have
+    /// come back.
+    private func deactivateSession() {
+        // For the log, as the session was before it was given up.
+        let context = logContext
+        do {
+            try session.deactivate()
+        } catch {
+            VoiceLoop.log.warning("push-to-talk session deactivation failed", error.logContext(context))
         }
         isSessionActive = false
-        sessionState = nil
         takesOtherAudio = false
     }
 

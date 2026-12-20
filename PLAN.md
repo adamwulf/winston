@@ -294,11 +294,12 @@ Inside it:
   once, also in the background and on the lock screen. The microphone runs
   only while the button is held, on an engine of its own per hold, and between
   holds the session can't record, so Siri and other apps have the microphone.
-  A press stops any reply and plays the rising taps, and recording begins
-  once they have played. A release ends the recording, and the falling taps
-  play once the microphone is off. Working taps and reaction sounds play
-  between holds and with a reply, never during a hold. Hands-free voice mode
-  shares none of this. See the README's Push-to-talk section.
+  A press stops any reply, starts the microphone behind a closed gate and
+  then plays the rising taps, and recording begins once they have played. A
+  release ends the recording, and the falling taps play once the microphone
+  is off. Reaction sounds play between holds and with a reply, working taps
+  between holds only, and nothing during a hold. Hands-free voice mode shares
+  none of this. See the README's Push-to-talk section.
 
 ### Reactions
 
