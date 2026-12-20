@@ -108,7 +108,8 @@ struct PushToTalkThumbsUpTests {
     }
 
     @Test func aTapLeavesTheReplyBeingSpokenPlaying() async throws {
-        let harness = Harness.withTwoBots()
+        // With the sound cues on, so the tap asks for its chime as in the app.
+        let harness = Harness.withTwoBots(soundCues: true)
         #expect(await harness.startAndLoadChats())
         let model = harness.model
         await model.setPushToTalk(true)
@@ -128,20 +129,26 @@ struct PushToTalkThumbsUpTests {
     }
 
     @Test func aTapDuringAHoldLeavesItHeldAndWhatIsSaidIsSent() async throws {
-        let harness = Harness.withTwoBots()
+        // With the sound cues on, so the tap asks for its chime as in the app.
+        let harness = Harness.withTwoBots(soundCues: true)
         #expect(await harness.startAndLoadChats())
         let model = harness.model
         await model.setPushToTalk(true)
         harness.bed.audio.isVoicePresent = true
         model.voiceLoop.beginTalking()
         try #require(await eventually { model.voiceLoop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
+        let recognizer = harness.bed.recognizer
+        let beforeTap = try #require(recognizer.soundHeard)
 
         await model.toggleThumbsUpOnPushToTalkReply()
 
         #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 11, emoji: "👍"))
         #expect(model.voiceLoop.isTalking)
-        let held = try #require(harness.bed.recognizer.soundHeard)
-        harness.bed.recognizer.hear("Mark that read.", over: held, isFinal: true)
+        // The same recording goes on hearing Adam after the tap.
+        try #require(await eventually { (recognizer.soundHeard?.upperBound ?? 0) > beforeTap.upperBound + 0.2 })
+        #expect(harness.bed.recognizer === recognizer)
+        let held = try #require(recognizer.soundHeard)
+        recognizer.hear("Mark that read.", over: held, isFinal: true)
         model.voiceLoop.endTalking()
         #expect(await eventually {
             harness.fake.requests.last == .sendText(chatID: 1, text: "🎙️ Mark that read.")
