@@ -198,7 +198,7 @@ player and the real `AVSpeechSynthesizer`, and `AppModel` on top of both.
 every test target shares them.
 
 The push-to-talk suites (`PushToTalkTests`, `PushToTalkAudioTests`,
-`PushToTalkModeTests`) are skipped where a process can't build audio engines
+`PushToTalkModeTests`, `PushToTalkThumbsUpTests`) are skipped where a process can't build audio engines
 at all, as in an agent's sandbox (`VoiceTestBed.canBuildAudioEngines`). Check
 that a run didn't skip them before trusting it.
 

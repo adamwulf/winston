@@ -6,10 +6,67 @@ import VoiceLoop
 import VoiceLoopTestSupport
 import WinstonCore
 
-/// The 👍 button on the push-to-talk sheet: Adam's 👍 on the bot's latest message in the chat
-/// push-to-talk sends to, added with the chime the bot's reactions play and removed silently.
+/// Which message the push-to-talk sheet's 👍 button is for. These stay in text mode, where
+/// push-to-talk's recipient is the chat shown, as when the sheet first shows: entering
+/// push-to-talk starts its audio engines, which some processes can't build (see
+/// `PushToTalkThumbsUpTests`).
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
+struct PushToTalkThumbsUpTargetTests {
+    @Test func adamsOwnMessageAfterTheBotsLeavesTheButtonOnTheBotsMessage() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        // As after a hold is sent.
+        #expect(await model.sendText("🎙️ Thanks."))
+        #expect(await eventually { model.currentMessages.last?.isOutgoing == true })
+
+        #expect(model.pushToTalkLatestReply?.id == MessageID(11))
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 11, emoji: "👍"))
+    }
+
+    @Test func theButtonIsForTheNewestReplyWhenAReloadLeavesAnOlderOneLast() async throws {
+        let fake = FakeTDLib()
+        fake.addBotChat(id: 1, title: "Home", username: "home_bot")
+        fake.addHistory((1...60).map { textMessage(id: Int64($0), chatID: 1, "Reply \($0).") })
+        let harness = Harness(fake: fake)
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.fake.receive(textMessage(id: 61, chatID: 1, "Reply 61."))
+        #expect(await eventually { model.currentMessages.last?.id == MessageID(61) })
+
+        // A reload reads the newest 50 and keeps the one shown before them after them, at the end.
+        await model.loadChats()
+        try #require(model.currentMessages.last?.id == MessageID(11))
+
+        #expect(model.pushToTalkLatestReply?.id == MessageID(61))
+        await model.toggleThumbsUpOnPushToTalkReply()
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 61, emoji: "👍"))
+    }
+
+    @Test func withNoMessageFromTheBotTheButtonDoesNothing() async throws {
+        let fake = FakeTDLib()
+        fake.addBotChat(id: 1, title: "Home", username: "home_bot")
+        fake.addHistory([textMessage(id: 10, chatID: 1, isOutgoing: true, "Are you there?")])
+        let harness = Harness(fake: fake)
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        #expect(model.pushToTalkLatestReply == nil)
+        let requestsBefore = harness.fake.requests.count
+
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(harness.fake.requests.count == requestsBefore)
+    }
+}
+
+/// The 👍 button on the push-to-talk sheet: Adam's 👍 on the bot's latest message in the chat
+/// push-to-talk sends to, added with the chime the bot's reactions play and removed silently.
+/// Skipped where audio engines can't be built, as push-to-talk starts one as it is entered.
+@MainActor
+@Suite(.timeLimit(.minutes(1)), .enabled(if: VoiceTestBed.canBuildAudioEngines))
 struct PushToTalkThumbsUpTests {
     @Test func theButtonAddsAdamsThumbsUpToTheBotsLatestMessageThenRemovesIt() async throws {
         let harness = Harness.withTwoBots()
@@ -31,7 +88,8 @@ struct PushToTalkThumbsUpTests {
         #expect(model.errorMessage == nil)
         // Without starting a conversation: nothing recorded, nothing sent.
         #expect(!model.voiceLoop.isTalking)
-        #expect(harness.bed.recognizers.isEmpty)
+        #expect(!model.voiceLoop.hasRunningPipeline)
+        #expect(harness.bed.startedRecognizer == nil)
         #expect(!harness.fake.requests.contains { if case .sendText = $0 { true } else { false } })
         await model.setPushToTalk(false)
     }
@@ -70,43 +128,6 @@ struct PushToTalkThumbsUpTests {
         await model.setPushToTalk(false)
     }
 
-    @Test func adamsOwnMessageAfterTheBotsLeavesTheButtonOnTheBotsMessage() async throws {
-        let harness = Harness.withTwoBots()
-        #expect(await harness.startAndLoadChats())
-        let model = harness.model
-        await model.setPushToTalk(true)
-        // As after a hold is sent.
-        #expect(await model.sendText("🎙️ Thanks."))
-        #expect(await eventually { model.currentMessages.last?.isOutgoing == true })
-
-        #expect(model.pushToTalkLatestReply?.id == MessageID(11))
-        await model.toggleThumbsUpOnPushToTalkReply()
-
-        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 11, emoji: "👍"))
-        await model.setPushToTalk(false)
-    }
-
-    @Test func theButtonIsForTheNewestReplyWhenAReloadLeavesAnOlderOneLast() async throws {
-        let fake = FakeTDLib()
-        fake.addBotChat(id: 1, title: "Home", username: "home_bot")
-        fake.addHistory((1...60).map { textMessage(id: Int64($0), chatID: 1, "Reply \($0).") })
-        let harness = Harness(fake: fake)
-        #expect(await harness.startAndLoadChats())
-        let model = harness.model
-        harness.fake.receive(textMessage(id: 61, chatID: 1, "Reply 61."))
-        #expect(await eventually { model.currentMessages.last?.id == MessageID(61) })
-
-        // A reload reads the newest 50 and keeps the one shown before them after them, at the end.
-        await model.loadChats()
-        try #require(model.currentMessages.last?.id == MessageID(11))
-        await model.setPushToTalk(true)
-
-        #expect(model.pushToTalkLatestReply?.id == MessageID(61))
-        await model.toggleThumbsUpOnPushToTalkReply()
-        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 61, emoji: "👍"))
-        await model.setPushToTalk(false)
-    }
-
     @Test func aTapLeavesTheReplyBeingSpokenPlaying() async throws {
         // With the sound cues on, so the tap asks for its chime as in the app.
         let harness = Harness.withTwoBots(soundCues: true)
@@ -136,8 +157,10 @@ struct PushToTalkThumbsUpTests {
         await model.setPushToTalk(true)
         harness.bed.audio.isVoicePresent = true
         model.voiceLoop.beginTalking()
-        try #require(await eventually { model.voiceLoop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
-        let recognizer = harness.bed.recognizer
+        try #require(await eventually {
+            model.voiceLoop.hasRunningPipeline && harness.bed.startedRecognizer?.soundHeard != nil
+        })
+        let recognizer = try #require(harness.bed.startedRecognizer)
         let beforeTap = try #require(recognizer.soundHeard)
 
         await model.toggleThumbsUpOnPushToTalkReply()
@@ -146,30 +169,13 @@ struct PushToTalkThumbsUpTests {
         #expect(model.voiceLoop.isTalking)
         // The same recording goes on hearing Adam after the tap.
         try #require(await eventually { (recognizer.soundHeard?.upperBound ?? 0) > beforeTap.upperBound + 0.2 })
-        #expect(harness.bed.recognizer === recognizer)
+        #expect(harness.bed.startedRecognizer === recognizer)
         let held = try #require(recognizer.soundHeard)
         recognizer.hear("Mark that read.", over: held, isFinal: true)
         model.voiceLoop.endTalking()
         #expect(await eventually {
             harness.fake.requests.last == .sendText(chatID: 1, text: "🎙️ Mark that read.")
         })
-        await model.setPushToTalk(false)
-    }
-
-    @Test func withNoMessageFromTheBotTheButtonDoesNothing() async throws {
-        let fake = FakeTDLib()
-        fake.addBotChat(id: 1, title: "Home", username: "home_bot")
-        fake.addHistory([textMessage(id: 10, chatID: 1, isOutgoing: true, "Are you there?")])
-        let harness = Harness(fake: fake)
-        #expect(await harness.startAndLoadChats())
-        let model = harness.model
-        await model.setPushToTalk(true)
-        #expect(model.pushToTalkLatestReply == nil)
-        let requestsBefore = harness.fake.requests.count
-
-        await model.toggleThumbsUpOnPushToTalkReply()
-
-        #expect(harness.fake.requests.count == requestsBefore)
         await model.setPushToTalk(false)
     }
 
