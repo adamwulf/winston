@@ -82,8 +82,14 @@ Two engines and one session state machine, all push-to-talk only.
 | Holding | `.playAndRecord`, `.default`, `[.defaultToSpeaker, .allowBluetoothA2DP]` | Paused | On |
 
 With Pause Other Audio off, speaking is the idle session (no call at all) and
-a hold adds `.mixWithOthers`. A hold keeps the setting it began with, and a
-change applies from the next reply or hold.
+a hold adds `.mixWithOthers`. A hold being recorded and a reply being said
+keep the setting they began with: a cue, the end of an interruption or the app
+coming to the foreground makes the output ready again without changing what
+the session is set up for. A change to the setting applies from the next reply
+or press. A press right after a hold begun under the other setting finds the
+session still set up for that hold, during its last audio or its falling taps,
+and changes it in place; other audio the earlier hold paused then comes back
+when the new one has ended.
 
 Once the session has paused or turned down other apps' audio, it owes them a
 deactivation, however it is changed in place afterwards: the next idle pays
@@ -96,7 +102,9 @@ is set up for isn't known then.
 | Idle to speaking | Activate speaking, in place, before the reply is rendered | None expected [Test] |
 | Speaking to idle, 500 ms after the last reply | Deactivate, activate idle | Output paused, then started |
 | To holding, at a press | Activate holding, in place | Microphone engine starts; output restarted if the change stopped it |
-| Holding to idle, after the stop cue | Deactivate, activate idle | Microphone already stopped; output paused, then started |
+| Holding to idle, after the stop cue, with no reply ready to start | Deactivate, activate idle | Microphone already stopped; output paused, then started |
+| Holding to speaking, after the stop cue, for a reply ready to start | Activate speaking, in place | None expected [Test] |
+| Holding to holding, at a press right after a hold, with Pause Other Audio changed | Activate holding with the new setting, in place | As for any press |
 | Sheet closes | Deactivate | Both stopped |
 
 **A press.** The session changes to holding and the recognizer made ahead is
@@ -120,10 +128,27 @@ until its tap has handed the analyzer the buffer that moment fell in (polled
 every 5 ms, 300 ms at most), then stops; 250 ms of silence go to the
 recognizer, and the falling taps play. Words count only if they start before
 the release: the rest of that buffer is muted and left out, like the silence.
-A hold released while its recognizer is still starting keeps its audio, and
-the recognizer finishes with it once it has started. When the taps have
-played the session goes back to idle, and only then does a waiting reply
-start.
+Where the release fell is known only as the recording closes, so results that
+come between the release and that moment wait for it, and are applied once the
+transcript is closed there. A hold released while its recognizer is still
+starting keeps its audio, and the recognizer finishes with it once it has
+started.
+
+A reply that arrived during the hold waits for two things: the falling taps to
+have played, and the message to be sent. What the session does in between
+depends on which comes last:
+
+- The message is sent first. When the taps end the reply starts at once, on
+  the hold's session changed in place to speaking. There is no idle between
+  the two, and other audio the hold paused comes back with the idle after the
+  reply.
+- The taps end first, while the recognizer still works on its last result.
+  The session goes back to idle then, which gives the microphone back, and
+  the reply starts from idle once the message is sent.
+
+Which of the two is the common one on an iPhone isn't known yet.
+
+With no reply waiting, the session goes back to idle when the taps end.
 
 **Failures.**
 
@@ -131,19 +156,27 @@ start.
   next reply, cue or press, an interruption ending, or the app coming to the
   foreground tries again.
 - A press that can't start (session, microphone or recognizer): push-to-talk
-  ends and the app says why, as when hands-free can't start.
+  ends and the app says why, as when hands-free can't start. The same when the
+  recognizer fails to start for a hold already released, whether its recording
+  has closed or not: what was said is lost, so it isn't dropped in silence.
 - The output engine stops itself: restarted in place, up to 8 times in 10 s; a
   reply cut off starts over and unfinished cues play again. If it won't start
   again, the session still goes back to idle once nothing is held, so other
   apps' audio comes back; the reply stays queued for the next attempt.
 - A reply the session refuses: retried three times if Siri has the audio.
   Otherwise, and after the retries, the session goes back to idle (deactivated
-  first if it held other apps' audio) and the reply stays queued for the next
-  reply, cue or press, or the app coming to the foreground.
+  first if it held other apps' audio). The reply stays queued until the next
+  reply, a cue that has played, or the app coming to the foreground tries
+  again. A press drops it, as it drops every queued reply. If the output
+  engine had stopped itself under a cue at that moment, nothing would start it
+  again to finish the cue, so the cue is forgotten and doesn't keep the
+  session from idle; working taps among them play again later.
 - The microphone engine stops itself during a hold: restarted up to 3 times
   with the same recognizer, then the hold is cancelled.
 - A device change during a hold cancels it with the stop cue; between holds it
-  does nothing.
+  does nothing. On the Mac the devices a hold records through are read as its
+  microphone starts, after any wait for the recognizer, and checked every
+  100 ms from then on, whether or not the recognizer has started.
 - An interruption cancels a hold and requeues the reply it cut off. The output
   comes back when it ends, or at the next foreground. If iOS says not to
   resume, queued replies are dropped.
@@ -215,7 +248,11 @@ left alone here.
 
 - `push-to-talk session changed`: `from`, `to` and `ms`, how long the session
   call and any engine restart took, with the session's category and route.
-- `push-to-talk session change failed`: the same, with the error.
+  `from` and `to` both `holding` is a press right after a hold with Pause
+  Other Audio changed in between; `pausesOtherAudio` has the new setting.
+- `push-to-talk session change failed`: the same, with the error. `to` is
+  `restored` when the output was only being made ready again, for a cue, the
+  end of an interruption or the foreground.
 - `push-to-talk session deactivation failed`: iOS reported the deactivation
   as failed. If other apps' audio didn't come back after a reply or a hold,
   look for this line first.

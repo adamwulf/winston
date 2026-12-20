@@ -24,6 +24,9 @@ final class PushToTalkAudio {
     /// What the session is set up for. Nil while it isn't active, and after iOS refused a
     /// change: before the first `enter`, after an interruption, and once closed.
     private(set) var sessionState: PushToTalkSessionState?
+    /// Whether the session, set up for a hold, pauses other apps' audio rather than mixing with
+    /// it. False in every other state.
+    private(set) var holdPausesOtherAudio = false
     /// Whether the session may be active: from its first activation until it is deactivated or
     /// interrupted. It still is after iOS refused a change to it, though `sessionState` is nil.
     private var isSessionActive = false
@@ -75,7 +78,14 @@ final class PushToTalkAudio {
     /// Whether the engine stopped on its own while the session is active, rather than being
     /// paused by `enter` or stopped by an interruption or `close()`.
     var hasStoppedItself: Bool {
-        sessionState != nil && !engine.isRunning && !isPausedForDeactivation
+        sessionState != nil && isEngineStopped
+    }
+
+    /// Whether the engine is stopped rather than running or paused by `enter`: it stopped
+    /// itself, an interruption stopped it, or it never started. What its players were playing
+    /// is cut off for good, where a paused engine plays on once it starts again.
+    var isEngineStopped: Bool {
+        !engine.isRunning && !isPausedForDeactivation
     }
 
     /// Whether the session is, or may be, set up for something other than idle, so going back
@@ -85,11 +95,14 @@ final class PushToTalkAudio {
         isSessionActive && sessionState != .idle
     }
 
-    /// Sets the session up for `state`, activating it if it isn't active, and starts the engine
+    /// Sets the session up for something new, a press, a reply or going back to idle, as
+    /// `pausingOtherAudio` has it now, activating it if it isn't active, and starts the engine
     /// if it has yet to start, an interruption stopped it, or this paused it. Without
     /// `pausingOtherAudio` a reply leaves other apps' audio alone, so speaking is the same
-    /// session as idle. Does nothing for the state the session is in: a hold keeps the
-    /// `pausingOtherAudio` it began with, and a new value applies from the next one.
+    /// session as idle. Does nothing to a session already set up that way. A press right after
+    /// a hold begun under the other setting finds the session still set up for that hold, and
+    /// changes it in place; other apps' audio the earlier hold paused comes back when this one
+    /// has ended. To make ready again what is under way, use `restore(pausingOtherAudio:)`.
     ///
     /// Throws when iOS refuses the session, as during a call, or the engine can't start; the
     /// session then counts as not set up, nothing plays, and the next call sets it up afresh.
@@ -98,12 +111,20 @@ final class PushToTalkAudio {
     func enter(_ requested: PushToTalkSessionState, pausingOtherAudio: Bool) throws {
         let state = requested == .speaking && !pausingOtherAudio ? .idle : requested
         let wasInactive = sessionState == nil
-        if state != sessionState {
+        let pausesInHold = state == .holding && pausingOtherAudio
+        if state != sessionState || pausesInHold != holdPausesOtherAudio {
             if state == .idle, takesOtherAudio, isSessionActive {
+                if isEngineStopped {
+                    // The engine stopped itself under its players, which still say they are
+                    // playing and would never play again (see `restartEngine()`).
+                    cuePlayer.stop()
+                    speech.player.stop()
+                }
                 engine.pause()
                 isPausedForDeactivation = true
                 deactivateSession()
                 sessionState = nil
+                holdPausesOtherAudio = false
             }
             // Whether this change pauses or turns down other apps' audio.
             let takes = state == .speaking || (state == .holding && pausingOtherAudio)
@@ -114,6 +135,7 @@ final class PushToTalkAudio {
                 // still taken, and a refused change may have taken it too, until a
                 // deactivation brings it back.
                 sessionState = nil
+                holdPausesOtherAudio = false
                 if takes, isSessionActive {
                     takesOtherAudio = true
                 }
@@ -121,6 +143,7 @@ final class PushToTalkAudio {
             }
             isSessionActive = true
             sessionState = state
+            holdPausesOtherAudio = pausesInHold
             if takes {
                 takesOtherAudio = true
             }
@@ -128,8 +151,25 @@ final class PushToTalkAudio {
         if isPausedForDeactivation {
             try startEngine()
         } else if wasInactive, !engine.isRunning {
-            // The first start, or the first since an interruption stopped the engine.
+            // The first start, or the first since an interruption stopped the engine, or since
+            // iOS refused a change while the engine had stopped itself.
             try restartEngine()
+        }
+    }
+
+    /// Makes what is under way playable again, for a cue, the end of an interruption or the
+    /// app coming to the foreground, without changing what the session is set up for: a reply
+    /// being said or a hold being recorded keeps the setting it began with, whatever
+    /// `pausingOtherAudio` is now. Only a session that isn't set up, never activated,
+    /// interrupted or refused, is set up afresh, as idle. Starts an engine that `enter` paused
+    /// and couldn't start. Throws, and leaves a stopped engine, as `enter` does.
+    func restore(pausingOtherAudio: Bool) throws {
+        guard sessionState != nil else {
+            try enter(.idle, pausingOtherAudio: pausingOtherAudio)
+            return
+        }
+        if isPausedForDeactivation {
+            try startEngine()
         }
     }
 
@@ -154,6 +194,7 @@ final class PushToTalkAudio {
     /// engine. The next `enter` activates it again; `restartEngine()` then starts the engine.
     func interrupted() {
         sessionState = nil
+        holdPausesOtherAudio = false
         isSessionActive = false
         takesOtherAudio = false
         isPausedForDeactivation = false
@@ -190,6 +231,7 @@ final class PushToTalkAudio {
             deactivateSession()
         }
         sessionState = nil
+        holdPausesOtherAudio = false
         takesOtherAudio = false
     }
 

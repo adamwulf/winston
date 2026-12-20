@@ -483,9 +483,9 @@ A release ends the recording at that moment. The microphone runs on for the inst
 
 Replies wait until the message is sent and the falling taps have played. Reaction sounds play between holds and with a reply. The working taps play between holds and never with a reply: they wait while one is said, and one that starts cuts them off. Nothing sounds while the button is held.
 
-With Pause Other Audio on, a reply turns other apps' music down and pauses their spoken audio, such as a podcast, and a hold pauses both. They come back as soon as a hold has ended, and half a second after the last reply, so replies that follow closely turn them down once. iOS brings other apps' audio back only when the session is deactivated, which it refuses while audio is running, so Winston pauses its engine for that moment and starts it again. With the setting off, replies and holds mix with other apps' audio. A change to the setting applies from the next reply or hold.
+With Pause Other Audio on, a reply turns other apps' music down and pauses their spoken audio, such as a podcast, and a hold pauses both. They come back as soon as a hold has ended, and half a second after the last reply, so replies that follow closely turn them down once. iOS brings other apps' audio back only when the session is deactivated, which it refuses while audio is running, so Winston pauses its engine for that moment and starts it again. With the setting off, replies and holds mix with other apps' audio. A change to the setting applies from the next reply or press: a reply being said and a hold being recorded keep the one they began with.
 
-A call, Siri or an alarm that takes the audio cancels a hold, and a reply it cut off starts over when it ends. If a press can't start recording, as while a call has the microphone, push-to-talk ends and the app says why.
+A call, Siri or an alarm that takes the audio cancels a hold, and a reply it cut off starts over when it ends. If a press can't start recording, as while a call has the microphone, push-to-talk ends and the app says why. The same happens if speech recognition fails to start for a hold already let go, since what was said is lost.
 
 ## Kokoro voices
 

@@ -28,9 +28,15 @@ final class HoldCapture {
     /// The recognizer starting: over once it reads `inputs`, or with the error it failed with.
     /// A hold released meanwhile waits for it before it lets the recognizer finish.
     var recognizerStart: Task<Void, any Error>?
+    /// Whether the button has been let go: the microphone runs on a moment for its last audio.
+    var isReleased = false
     /// Where the hold was released on the analyzer's timeline, once the tap has reached that
     /// moment. The buffer it fell in runs on past it, muted.
     var releasedAt: CMTime?
+    /// The results that came between the release and the recording closing, oldest first. They
+    /// wait for the transcript to be closed at the release, which is known only then, so a word
+    /// timed after it is left out however early its result came.
+    var resultsSinceRelease: [TranscriptPiece] = []
     /// Reads the recognizer's results, also after the release has stopped the engine.
     var listener: Task<Void, Never>?
     var tasks: [Task<Void, Never>] = []
