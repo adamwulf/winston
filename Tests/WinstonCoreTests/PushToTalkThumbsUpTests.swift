@@ -162,11 +162,15 @@ struct PushToTalkThumbsUpTests {
         })
         let recognizer = try #require(harness.bed.startedRecognizer)
         let beforeTap = try #require(recognizer.soundHeard)
+        let playedBeforeTap = harness.bed.audio.playedFrames
 
         await model.toggleThumbsUpOnPushToTalkReply()
 
         #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 11, emoji: "👍"))
         #expect(model.voiceLoop.isTalking)
+        // Its chime doesn't sound: nothing does while the microphone is open.
+        #expect(await renderPassesGoBy(20, on: harness.bed))
+        #expect(harness.bed.audio.playedFrames == playedBeforeTap)
         // The same recording goes on hearing Adam after the tap.
         try #require(await eventually { (recognizer.soundHeard?.upperBound ?? 0) > beforeTap.upperBound + 0.2 })
         #expect(harness.bed.startedRecognizer === recognizer)
@@ -181,21 +185,19 @@ struct PushToTalkThumbsUpTests {
 
     // MARK: - The chime
 
-    /// Two bots with their chats loaded and the sound cues on, in hands-free voice mode once the
-    /// start cue has played. Between holds, push-to-talk has no engine running to play a cue on
-    /// (see `VoiceLoop.play(_:)`), so these tests hear the chime in hands-free voice mode, whose
-    /// engine runs throughout. There, the button's 👍 goes on the shown chat's latest message.
-    private func listeningWithSoundCues() async throws -> Harness {
+    /// Two bots with their chats loaded and the sound cues on, in push-to-talk between holds. Its
+    /// output engine runs from the start, and reaction sounds play on it then (see
+    /// `VoiceLoop.play(_:)`).
+    private func pushToTalkWithSoundCues() async throws -> Harness {
         let harness = Harness.withTwoBots(soundCues: true)
         #expect(await harness.startAndLoadChats())
-        await harness.model.setVoiceMode(true)
-        #expect(await eventually { harness.bed.audio.playedFrames > 0 })
-        #expect(await cuesPlayOut(on: harness.bed))
+        await harness.model.setPushToTalk(true)
+        try #require(harness.bed.audio.engines.first?.isRunning == true)
         return harness
     }
 
-    @Test func addingAThumbsUpChimesAtOnceWithoutWaitingForTelegram() async throws {
-        let harness = try await listeningWithSoundCues()
+    @Test func addingAThumbsUpBetweenHoldsChimesAtOnceWithoutWaitingForTelegram() async throws {
+        let harness = try await pushToTalkWithSoundCues()
         let model = harness.model
         let played = harness.bed.audio.playedFrames
         harness.fake.hold(.addMessageReaction)
@@ -207,10 +209,11 @@ struct PushToTalkThumbsUpTests {
         harness.fake.release(.addMessageReaction)
         await toggle.value
         #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
+        await model.setPushToTalk(false)
     }
 
     @Test func removingAThumbsUpIsSilent() async throws {
-        let harness = try await listeningWithSoundCues()
+        let harness = try await pushToTalkWithSoundCues()
         let model = harness.model
         await model.toggleThumbsUpOnPushToTalkReply()
         #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
@@ -223,5 +226,6 @@ struct PushToTalkThumbsUpTests {
         // Handled: a chime, had one started, would have played out by now.
         #expect(await cuesPlayOut(on: harness.bed))
         #expect(harness.bed.audio.playedFrames == played)
+        await model.setPushToTalk(false)
     }
 }
