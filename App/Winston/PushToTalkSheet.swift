@@ -128,7 +128,7 @@ struct PushToTalkSheet: View {
         let reply = model.pushToTalkLatestReply
         let isOn = reply?.hasMyThumbsUp == true
         return Button(isOn ? "Remove 👍" : "React 👍", systemImage: isOn ? "hand.thumbsup.fill" : "hand.thumbsup") {
-            Task { await model.toggleThumbsUpOnPushToTalkReply() }
+            Task.immediate { await model.toggleThumbsUpOnPushToTalkReply() }
         }
         .labelStyle(.iconOnly)
         .imageScale(.large)

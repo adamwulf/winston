@@ -1832,14 +1832,16 @@ public final class AppModel {
     }
 
     /// The push-to-talk sheet's 👍 button: adds Adam's 👍 to `pushToTalkLatestReply` with the
-    /// chime the bot's reactions play, or removes it without a sound. The chime plays at once,
+    /// first note of the bot's chime, or removes it without a sound. The chime plays at once,
     /// not when TDLib shows the 👍, so the tap is heard straight away. Like any cue, it doesn't
     /// sound while the button is held (see `VoiceLoop.play(_:)`). Does nothing when the bot hasn't
     /// written.
     public func toggleThumbsUpOnPushToTalkReply() async {
         guard link != nil, let reply = pushToTalkLatestReply else { return }
         if !reply.hasMyThumbsUp {
-            voiceLoop.play(.reaction)
+            // A second tap on the still-empty thumb would chime again for the same add.
+            if let adding = thumbsUpBeingAdded, adding == (reply.chatID, reply.id) { return }
+            voiceLoop.play(.pushToTalkThumbsUp)
         }
         await toggleThumbsUp(on: reply)
     }

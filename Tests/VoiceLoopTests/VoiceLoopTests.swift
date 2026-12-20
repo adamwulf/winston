@@ -210,7 +210,7 @@ import Testing
             let samples = cue.samples(sampleRate: sampleRate)
             let longest: Duration = switch cue {
             case .listeningStarted, .listeningStopped: .milliseconds(300)
-            case .agentWorking: .milliseconds(350)
+            case .agentWorking, .pushToTalkThumbsUp: .milliseconds(350)
             case .reaction: .milliseconds(450)
             }
             #expect(cue.duration < longest)
@@ -229,6 +229,15 @@ import Testing
             #expect(peak > 0.1)
             #expect(peak < 0.3)
         }
+    }
+
+    @Test func theThumbsUpStrikeFadesWhileTheBotChimeStrikesAgain() {
+        let tap = SoundCue.pushToTalkThumbsUp.samples(sampleRate: sampleRate)
+        let bot = SoundCue.reaction.samples(sampleRate: sampleRate)
+        let first = Int(0.1 * sampleRate)
+        #expect(tap.prefix(first) == bot.prefix(first))
+        #expect(!tap.dropFirst(first).contains { abs($0) > 0.08 })
+        #expect(bot.dropFirst(first).contains { abs($0) > 0.08 })
     }
 
     @Test func theWorkingCueIsThreeTaps() {

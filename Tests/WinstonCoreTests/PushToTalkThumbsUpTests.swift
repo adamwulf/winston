@@ -13,6 +13,25 @@ import WinstonCore
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct PushToTalkThumbsUpTargetTests {
+    @Test func anotherTapWhileAddingDoesNotRepeatTheAdd() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.fake.hold(.addMessageReaction)
+        let first = Task.immediate { await model.toggleThumbsUpOnPushToTalkReply() }
+        #expect(await eventually { harness.fake.isWaiting(on: .addMessageReaction) })
+        let requests = harness.fake.requests
+        let second = Task.immediate { await model.toggleThumbsUpOnPushToTalkReply() }
+        harness.fake.release(.addMessageReaction)
+        await first.value
+        await second.value
+
+        #expect(harness.fake.requests == requests)
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
+        await model.toggleThumbsUpOnPushToTalkReply()
+        #expect(harness.fake.requests.last == .removeReaction(chatID: 1, messageID: 11, emoji: "👍"))
+    }
+
     @Test func adamsOwnMessageAfterTheBotsLeavesTheButtonOnTheBotsMessage() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
@@ -63,7 +82,7 @@ struct PushToTalkThumbsUpTargetTests {
 }
 
 /// The 👍 button on the push-to-talk sheet: Adam's 👍 on the bot's latest message in the chat
-/// push-to-talk sends to, added with the chime the bot's reactions play and removed silently.
+/// push-to-talk sends to, added with one note of the bot's chime and removed silently.
 /// Skipped where audio engines can't be built, as push-to-talk starts one as it is entered.
 @MainActor
 @Suite(.timeLimit(.minutes(1)), .enabled(if: VoiceTestBed.canBuildAudioEngines))
@@ -196,19 +215,40 @@ struct PushToTalkThumbsUpTests {
         return harness
     }
 
-    @Test func addingAThumbsUpBetweenHoldsChimesAtOnceWithoutWaitingForTelegram() async throws {
+    @Test func addingChimesOnceAtTheTapAndOnlyTheBotChimesAfterwards() async throws {
         let harness = try await pushToTalkWithSoundCues()
         let model = harness.model
-        let played = harness.bed.audio.playedFrames
+        let audio = harness.bed.audio
+        audio.rendersAutomatically = false
+        audio.recordsOutput = true
+        // The quiet working taps are already scheduled. The 👍 mustn't queue behind them.
+        harness.fake.setTyping(true, in: 1)
+        try #require(await eventually { model.voiceLoop.hasPlayedWorkingCue })
         harness.fake.hold(.addMessageReaction)
 
-        let toggle = Task { await model.toggleThumbsUpOnPushToTalkReply() }
+        let toggle = Task.immediate { await model.toggleThumbsUpOnPushToTalkReply() }
 
+        // Render before yielding to Telegram. The first 85 ms already include the loud strike.
+        audio.render(passes: 1)
+        #expect(audio.output.contains { abs($0) > 0.08 })
+        audio.rendersAutomatically = true
         #expect(await eventually { harness.fake.isWaiting(on: .addMessageReaction) })
-        #expect(await eventually { harness.bed.audio.playedFrames > played })
+        #expect(await cuesPlayOut(on: harness.bed))
+        // After 100 ms only the fading note and quiet working taps remain.
+        #expect(!audio.output.dropFirst(4800).contains { abs($0) > 0.08 })
+        let played = audio.playedFrames
         harness.fake.release(.addMessageReaction)
         await toggle.value
         #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
+        #expect(await cuesPlayOut(on: harness.bed))
+        #expect(audio.playedFrames == played)
+
+        try harness.fake.botReacts("👍", to: 11, in: 1)
+        #expect(await eventually {
+            model.pushToTalkLatestReply?.reactions == [Reaction(emoji: "👍", count: 2, isChosen: true)]
+        })
+        #expect(await cuesPlayOut(on: harness.bed))
+        #expect(audio.playedFrames > played)
         await model.setPushToTalk(false)
     }
 

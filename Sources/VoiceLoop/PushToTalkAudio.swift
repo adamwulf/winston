@@ -21,6 +21,8 @@ final class PushToTalkAudio {
     let speech: SpeechOutput
     /// Plays sound cues, mixed with a reply, not behind the pitch shift.
     let cuePlayer = AVAudioPlayerNode()
+    /// Tap feedback plays immediately, even during another cue or a reply.
+    private let thumbsUpPlayer = AVAudioPlayerNode()
     private let session: PushToTalkSession
     /// What the session is set up for. Nil while it isn't active, and after iOS refused a
     /// change: before the first `enter`, after an interruption, and once closed.
@@ -53,9 +55,11 @@ final class PushToTalkAudio {
         session = environment.pushToTalkSession
         speech = try SpeechOutput(engine: engine)
         speech.connect()
-        engine.attach(cuePlayer)
         // Mono into the mixer, which spreads it to every output channel.
-        engine.connect(cuePlayer, to: engine.mainMixerNode, format: speech.format)
+        for player in [cuePlayer, thumbsUpPlayer] {
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: speech.format)
+        }
         engine.prepare()
         // Watching from before the first start, so a change while starting isn't missed.
         let configurationChanges = NotificationCenter.default.notifications(
@@ -163,7 +167,7 @@ final class PushToTalkAudio {
         if isEngineStopped {
             // The engine stopped itself under its players, which still say they are playing
             // and would never play again (see `restartEngine()`).
-            cuePlayer.stop()
+            stopCues()
             speech.player.stop()
         }
         engine.pause()
@@ -204,10 +208,10 @@ final class PushToTalkAudio {
 
     /// Starts the engine again after it stopped itself, or after an interruption or a failed
     /// start left it stopped. A player the engine stopped under still says it is playing, and
-    /// never plays what is scheduled on it next, so both players are stopped first: the caller
+    /// never plays what is scheduled on it next, so all players are stopped first: the caller
     /// plays again what they were playing.
     func restartEngine() throws {
-        cuePlayer.stop()
+        stopCues()
         speech.player.stop()
         try startEngine()
     }
@@ -227,23 +231,29 @@ final class PushToTalkAudio {
         isSessionActive = false
         takesOtherAudio = false
         isPausedForDeactivation = false
-        cuePlayer.stop()
+        stopCues()
         speech.player.stop()
         engine.stop()
     }
 
-    /// Plays `cue` on the cue player, after any cue it is still playing and `leadIn` seconds of
+    func stopCues() {
+        cuePlayer.stop()
+        thumbsUpPlayer.stop()
+    }
+
+    /// Plays `cue` on its player, after any cue it is still playing and `leadIn` seconds of
     /// silence. `onPlayed` is called, on an arbitrary thread, once the cue has played or the
     /// player was stopped. Only while `isPlayable`: a player can't play in a stopped engine.
     func play(_ cue: SoundCue, leadIn: Double = 0, onPlayed: @escaping @Sendable () -> Void) {
         // Making the buffers only fails for a format the engine doesn't use.
         guard let buffer = cue.buffer(in: speech.format) else { return }
+        let player = cue == .pushToTalkThumbsUp ? thumbsUpPlayer : cuePlayer
         let leadInFrames = AVAudioFrameCount(leadIn * speech.format.sampleRate)
         if let silence = silentBuffer(frames: leadInFrames, in: speech.format) {
-            cuePlayer.scheduleBuffer(silence)
+            player.scheduleBuffer(silence)
         }
-        cuePlayer.scheduleBuffer(buffer, completionCallbackType: speech.completion) { _ in onPlayed() }
-        cuePlayer.play()
+        player.scheduleBuffer(buffer, completionCallbackType: speech.completion) { _ in onPlayed() }
+        player.play()
     }
 
     /// Stops playing and gives the session up, telling other apps so their audio comes back.
@@ -252,7 +262,7 @@ final class PushToTalkAudio {
         configurationWatcher?.cancel()
         configurationWatcher = nil
         onEngineStopped = nil
-        cuePlayer.stop()
+        stopCues()
         speech.player.stop()
         engine.stop()
         isPausedForDeactivation = false

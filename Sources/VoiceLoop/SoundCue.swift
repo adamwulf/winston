@@ -9,6 +9,8 @@ public enum SoundCue: Sendable, CaseIterable {
     case listeningStopped
     /// The bot reacted to a message, with any emoji: a soft two-note chime.
     case reaction
+    /// Adam tapped 👍 in push-to-talk. One strike, the first note of the bot's chime.
+    case pushToTalkThumbsUp
     /// The bot has started working on a reply: three low, quiet taps, like fingers on a desk.
     /// The loop plays it by itself, once each time `VoiceLoop.isAgentWorking` turns on.
     case agentWorking
@@ -37,6 +39,7 @@ extension SoundCue {
         case .listeningStarted: Self.taps(rising: true)
         case .listeningStopped: Self.taps(rising: false)
         case .reaction: Self.chime
+        case .pushToTalkThumbsUp: [Self.firstNote]
         case .agentWorking: Self.workingTaps
         }
     }
@@ -50,8 +53,9 @@ extension SoundCue {
     }
 
     /// C6 then G6, each ringing out like a small bell: 410 ms in all.
+    private static let firstNote = Note(start: 0, length: 0.3, frequency: 1046.5, level: reactionLevel, decay: 0.09, overtone: 0.25)
     private static let chime = [
-        Note(start: 0, length: 0.3, frequency: 1046.5, level: reactionLevel, decay: 0.09, overtone: 0.25),
+        firstNote,
         Note(start: 0.11, length: 0.3, frequency: 1567.98, level: reactionLevel, decay: 0.11, overtone: 0.25),
     ]
 
