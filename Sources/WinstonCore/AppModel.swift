@@ -932,9 +932,22 @@ public final class AppModel {
 
     /// Once push-to-talk starts, follow the recipient even if a notification changes the selection.
     public var pushToTalkTitle: ChatTitle? {
-        let id = voiceLoop.isPushToTalk ? pushToTalkChat : selectedChatID
-        guard let chat = chats.first(where: { $0.id == id }) else { return nil }
+        guard let chat = chats.first(where: { $0.id == pushToTalkRecipient }) else { return nil }
         return ChatTitle(chat: chat, typingChats: typingChats)
+    }
+
+    /// The bot's latest message in the chat push-to-talk sends to, which the sheet's 👍 button
+    /// toggles Adam's 👍 on (`toggleThumbsUpOnPushToTalkReply()`). Nil when the bot hasn't written.
+    /// The newest by ID, not the last in the list: a history reload puts messages it didn't read
+    /// after the ones it did, though they can be older (see `loadChats()`).
+    public var pushToTalkLatestReply: ChatMessage? {
+        pushToTalkRecipient.flatMap { messages[$0] }?.filter { !$0.isOutgoing }.max { $0.id < $1.id }
+    }
+
+    /// The chat push-to-talk sends to: the one it was entered in once it starts (see
+    /// `pushToTalkChat`), the one shown until then.
+    private var pushToTalkRecipient: ChatID? {
+        voiceLoop.isPushToTalk ? pushToTalkChat : selectedChatID
     }
 
     public var currentMessages: [ChatMessage] {
@@ -1816,6 +1829,19 @@ public final class AppModel {
                 thumbsUpBeingAdded = nil
             }
         }
+    }
+
+    /// The push-to-talk sheet's 👍 button: adds Adam's 👍 to `pushToTalkLatestReply` with the
+    /// chime the bot's reactions play, or removes it without a sound. The chime plays at once,
+    /// not when TDLib shows the 👍, so the tap is heard straight away. Like any cue, it doesn't
+    /// sound while the button is held (see `VoiceLoop.play(_:)`). Does nothing when the bot hasn't
+    /// written.
+    public func toggleThumbsUpOnPushToTalkReply() async {
+        guard link != nil, let reply = pushToTalkLatestReply else { return }
+        if !reply.hasMyThumbsUp {
+            voiceLoop.play(.reaction)
+        }
+        await toggleThumbsUp(on: reply)
     }
 
     /// Marks an incoming message read so Adam's other Telegram apps don't show it as unread.
