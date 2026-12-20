@@ -70,6 +70,85 @@ struct PushToTalkThumbsUpTests {
         await model.setPushToTalk(false)
     }
 
+    @Test func adamsOwnMessageAfterTheBotsLeavesTheButtonOnTheBotsMessage() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        await model.setPushToTalk(true)
+        // As after a hold is sent.
+        #expect(await model.sendText("🎙️ Thanks."))
+        #expect(await eventually { model.currentMessages.last?.isOutgoing == true })
+
+        #expect(model.pushToTalkLatestReply?.id == MessageID(11))
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 11, emoji: "👍"))
+        await model.setPushToTalk(false)
+    }
+
+    @Test func theButtonIsForTheNewestReplyWhenAReloadLeavesAnOlderOneLast() async throws {
+        let fake = FakeTDLib()
+        fake.addBotChat(id: 1, title: "Home", username: "home_bot")
+        fake.addHistory((1...60).map { textMessage(id: Int64($0), chatID: 1, "Reply \($0).") })
+        let harness = Harness(fake: fake)
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        harness.fake.receive(textMessage(id: 61, chatID: 1, "Reply 61."))
+        #expect(await eventually { model.currentMessages.last?.id == MessageID(61) })
+
+        // A reload reads the newest 50 and keeps the one shown before them after them, at the end.
+        await model.loadChats()
+        try #require(model.currentMessages.last?.id == MessageID(11))
+        await model.setPushToTalk(true)
+
+        #expect(model.pushToTalkLatestReply?.id == MessageID(61))
+        await model.toggleThumbsUpOnPushToTalkReply()
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 61, emoji: "👍"))
+        await model.setPushToTalk(false)
+    }
+
+    @Test func aTapLeavesTheReplyBeingSpokenPlaying() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        await model.setPushToTalk(true)
+        // Held at its start, so the reply is still being spoken when the button is tapped.
+        harness.bed.audio.rendersAutomatically = false
+        harness.fake.receive(textMessage(id: 12, chatID: 1, "Both jobs are done."))
+        #expect(await eventually { model.voiceLoop.state == .speaking })
+
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 12, emoji: "👍"))
+        #expect(model.voiceLoop.state == .speaking)
+        harness.bed.audio.rendersAutomatically = true
+        #expect(await eventually { model.voiceLoop.state == .listening(partial: "") })
+        #expect(harness.bed.audio.playedFrames > 0)
+        await model.setPushToTalk(false)
+    }
+
+    @Test func aTapDuringAHoldLeavesItHeldAndWhatIsSaidIsSent() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        await model.setPushToTalk(true)
+        harness.bed.audio.isVoicePresent = true
+        model.voiceLoop.beginTalking()
+        try #require(await eventually { model.voiceLoop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
+
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 11, emoji: "👍"))
+        #expect(model.voiceLoop.isTalking)
+        let held = try #require(harness.bed.recognizer.soundHeard)
+        harness.bed.recognizer.hear("Mark that read.", over: held, isFinal: true)
+        model.voiceLoop.endTalking()
+        #expect(await eventually {
+            harness.fake.requests.last == .sendText(chatID: 1, text: "🎙️ Mark that read.")
+        })
+        await model.setPushToTalk(false)
+    }
+
     @Test func withNoMessageFromTheBotTheButtonDoesNothing() async throws {
         let fake = FakeTDLib()
         fake.addBotChat(id: 1, title: "Home", username: "home_bot")

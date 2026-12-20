@@ -938,8 +938,10 @@ public final class AppModel {
 
     /// The bot's latest message in the chat push-to-talk sends to, which the sheet's 👍 button
     /// toggles Adam's 👍 on (`toggleThumbsUpOnPushToTalkReply()`). Nil when the bot hasn't written.
+    /// The newest by ID, not the last in the list: a history reload puts messages it didn't read
+    /// after the ones it did, though they can be older (see `loadChats()`).
     public var pushToTalkLatestReply: ChatMessage? {
-        pushToTalkRecipient.flatMap { messages[$0] }?.last { !$0.isOutgoing }
+        pushToTalkRecipient.flatMap { messages[$0] }?.filter { !$0.isOutgoing }.max { $0.id < $1.id }
     }
 
     /// The chat push-to-talk sends to: the one it was entered in once it starts (see
