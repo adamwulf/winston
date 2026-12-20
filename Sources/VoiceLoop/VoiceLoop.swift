@@ -1661,8 +1661,11 @@ public final class VoiceLoop {
     }
 
     private func enterIdlePushToTalkSession() {
-        // A failure is logged there. The session then stays inactive until the next reply,
-        // cue or press, or the app coming to the foreground, sets it up again.
+        // A failure is logged there. A session that had taken other apps' audio was deactivated
+        // first, and then stays inactive. One changed in place, after a hold that left other
+        // audio alone, stays active, set up for something that isn't known, perhaps still for
+        // the hold. Either way the next reply, cue or press, or the app coming to the
+        // foreground, sets it up again.
         try? enterPushToTalkSession(.idle)
     }
 

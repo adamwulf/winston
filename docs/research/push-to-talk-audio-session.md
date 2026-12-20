@@ -102,7 +102,7 @@ is set up for isn't known then.
 | Idle to speaking | Activate speaking, in place, before the reply is rendered | None expected [Test] |
 | Speaking to idle, 500 ms after the last reply | Deactivate, activate idle | Output paused, then started |
 | To holding, at a press | Activate holding, in place | Microphone engine starts; output restarted if the change stopped it |
-| Holding to idle, after the stop cue, when no other cue remains and no reply is ready to start | Deactivate, activate idle | Microphone already stopped; output paused, then started |
+| Holding to idle, after the stop cue, when no other cue remains and no reply is ready to start | Deactivate, activate idle, if the session has taken other apps' audio since it was last deactivated; otherwise activate idle, in place | Microphone already stopped; output paused, then started, around a deactivation, and otherwise left running |
 | Holding to speaking, after the stop cue, for a reply ready to start, with Pause Other Audio on | Activate speaking, in place | None expected [Test] |
 | Holding to holding, at a press right after a hold, with Pause Other Audio changed | Activate holding with the new setting, in place | As for any press |
 | Sheet closes | Deactivate | Both stopped |
@@ -179,6 +179,14 @@ have played and no other cue remains.
   the engine again on a session iOS refused, so the cue would never finish: it
   is forgotten and doesn't keep the session from idle, and working taps among
   them play again later.
+- Going back to idle refused: a session that had taken other apps' audio was
+  deactivated first, and stays inactive. One changed in place, after a hold
+  with Pause Other Audio off, stays active, set up for something that isn't
+  known, perhaps still for the hold. Nothing records, since the hold's
+  microphone stopped at its release, and no other app's audio is held. Either
+  way the next reply, cue or press, or the app coming to the foreground, sets
+  the session up again. Whether Siri can listen until then: [Test], to check
+  before adding any recovery for it.
 - The microphone engine stops itself during a hold: restarted up to 3 times
   with the same recognizer, then the hold is cancelled.
 - A device change during a hold cancels it with the stop cue; between holds it
