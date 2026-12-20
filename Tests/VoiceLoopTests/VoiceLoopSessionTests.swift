@@ -1564,69 +1564,6 @@ struct AudioDeviceChangeTests {
         #expect(bed.audio.engines.count == 2)
     }
 
-    @Test func aDeviceChangeStopsOnlyThePushToTalkHoldAndPlaysTheStopCue() async throws {
-        let bed = VoiceTestBed()
-        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
-        defer { loop.stop() }
-        loop.beginTalking()
-        try #require(await eventually { loop.hasRunningPipeline })
-        try #require(await cuesPlayOut(on: bed))
-        let played = bed.audio.playedFrames
-
-        bed.reportRouteChange(isDeviceChange: true, from: builtIn, to: airPods)
-
-        #expect(await eventually { !loop.isTalking })
-        #expect(loop.state == .listening(partial: ""))
-        #expect(loop.canTalk)
-        #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
-        #expect(playedOneStopCue(on: bed, since: played))
-
-        // A new hold must observe the new devices, including the Mac's default-device poll.
-        bed.audioDevices = airPods
-        loop.beginTalking()
-        try #require(await eventually { loop.hasRunningPipeline })
-        bed.audioDevices = builtIn
-        #if os(iOS)
-        bed.reportRouteChange(isDeviceChange: true, from: airPods, to: builtIn)
-        #endif
-        try #require(await eventually { !loop.isTalking })
-        #expect(loop.canTalk)
-        #expect(!loop.hasRunningPipeline)
-        #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
-    }
-
-    @Test func aPushToTalkReplyWaitsForTheDeviceChangeStopCue() async throws {
-        let bed = VoiceTestBed()
-        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
-        defer { loop.stop() }
-        loop.beginTalking()
-        try #require(await eventually { loop.hasRunningPipeline })
-
-        // Hold the cue at its start until the reply has arrived.
-        bed.audio.rendersAutomatically = false
-        let played = bed.audio.playedFrames
-        bed.reportRouteChange(isDeviceChange: true, from: builtIn, to: airPods)
-        try #require(await eventually { !loop.isTalking })
-        let cueEngine = try #require(bed.audio.engines.last)
-        try #require(cueEngine.isRunning)
-
-        loop.speak("Done.")
-        #expect(cueEngine.isRunning)
-        #expect(loop.state == .listening(partial: ""))
-        #expect(bed.systemVoiceTexts.isEmpty)
-
-        // Render only the cue. Its completion starts the reply on a new engine.
-        bed.audio.render(passes: 12)
-        try #require(await eventually { loop.state == .speaking })
-        #expect(!cueEngine.isRunning)
-        #expect(playedOneStopCue(on: bed, since: played))
-        #expect(bed.systemVoiceTexts == ["Done."])
-        let afterCue = bed.audio.playedFrames
-        bed.audio.rendersAutomatically = true
-        #expect(await eventually { loop.state == .listening(partial: "") })
-        #expect(bed.audio.playedFrames > afterCue)
-    }
-
     @Test func anOverrideThenADeviceArrivingBackToBackEndsVoiceMode() async throws {
         let bed = VoiceTestBed()
         let loop = try await startedLoop(on: bed)
@@ -1776,9 +1713,15 @@ private func soundingFrames(of cue: SoundCue) -> Int {
 /// renders in between.
 @MainActor
 private func startCueSounds(on bed: VoiceTestBed, waitingFrom scheduledAt: Int) -> Bool {
+    startCueSounds(in: bed.audio.output, waitingFrom: scheduledAt)
+}
+
+/// The same, in `output`: what came out of one engine (`OfflineAudio.output(of:)`), for when
+/// more than one is running.
+private func startCueSounds(in output: [Float], waitingFrom scheduledAt: Int) -> Bool {
     let delay = Int(VoiceLoop.startCueDelay / .seconds(1) * 48_000)
-    guard let firstSound = bed.audio.output[scheduledAt...].firstIndex(where: { abs($0) >= 0.001 }) else { return false }
-    return abs(firstSound - scheduledAt - delay) <= 48 && risesInPitch(bed.audio.output, from: firstSound)
+    guard let firstSound = output[scheduledAt...].firstIndex(where: { abs($0) >= 0.001 }) else { return false }
+    return abs(firstSound - scheduledAt - delay) <= 48 && risesInPitch(output, from: firstSound)
 }
 
 /// How many times `samples` cross zero while sounding: twice per cycle of a tone, so it says how
@@ -2320,6 +2263,11 @@ struct WorkingCueTests {
 
 // MARK: - Push-to-talk
 
+// Push-to-talk plays replies and cues on one engine, the first the test bed makes, which runs
+// from `start()` to `stop()`. Each hold records on an engine of its own, made at the press and
+// stopped a moment after the release. `bed.sessionCalls` is what the loop asked of the iOS
+// audio session, which the test bed stands in for.
+//
 // The pretend microphone talks (`isVoicePresent`) for whole tests here: push-to-talk decides
 // what the analyzer hears of it. `ScriptedRecognizer.soundHeard` is where it was loud on the
 // analyzer's timeline, so words scripted over it were said during a hold.
@@ -2327,46 +2275,83 @@ struct WorkingCueTests {
 /// A loop in push-to-talk, started, with a pause threshold short enough that any utterance
 /// sent at a pause would be sent at once.
 @MainActor
-private func pushToTalkLoop(on bed: VoiceTestBed, soundCues: Bool = false) async throws -> VoiceLoop {
+private func pushToTalkLoop(
+    on bed: VoiceTestBed,
+    soundCues: Bool = false,
+    pausingOtherAudio: Bool = true
+) async throws -> VoiceLoop {
     let loop = bed.makeLoop(soundCues: soundCues)
     loop.pauseThreshold = .milliseconds(50)
+    loop.pausesOtherAudio = pausingOtherAudio
     loop.isPushToTalk = true
     try await loop.start()
     #expect(loop.canTalk)
-    #expect(bed.recognizers.isEmpty)
-    #expect(bed.audio.engines.isEmpty)
+    // Its engine plays from the start, on a session that can't record, and nothing records.
+    #expect(bed.audio.engines.count == 1)
+    #expect(bed.audio.engines.first?.isRunning == true)
+    #expect(bed.sessionCalls == [.activate(.idle, pausingOtherAudio: pausingOtherAudio)])
+    #expect(bed.startedRecognizer == nil)
+    #expect(!loop.hasRunningPipeline)
     return loop
 }
 
-/// Presses the button with the pretend microphone talking, and waits until the analyzer has been
-/// fed some of it. Returns where it was loud, for words said during the hold.
+/// The engine push-to-talk plays replies and cues on: the first one made.
 @MainActor
-private func press(_ loop: VoiceLoop, talkingOn bed: VoiceTestBed) async throws -> ClosedRange<Double> {
+private func outputEngine(on bed: VoiceTestBed) throws -> AVAudioEngine {
+    try #require(bed.audio.engines.first)
+}
+
+/// The engines holds recorded on: every one after the first.
+@MainActor
+private func microphoneEngines(on bed: VoiceTestBed) -> [AVAudioEngine] {
+    Array(bed.audio.engines.dropFirst())
+}
+
+/// Presses the button with the pretend microphone talking, and waits until the hold is being
+/// recorded and its recognizer has been fed some of the talking. Returns that recognizer, and
+/// where the talking was loud, for words said during the hold.
+@MainActor
+private func press(
+    _ loop: VoiceLoop,
+    talkingOn bed: VoiceTestBed
+) async throws -> (recognizer: ScriptedRecognizer, held: ClosedRange<Double>) {
+    let earlier = bed.startedRecognizer
     bed.audio.isVoicePresent = true
     loop.beginTalking()
     #expect(loop.isTalking)
-    try #require(await eventually { loop.hasRunningPipeline && bed.recognizer.soundHeard != nil })
-    return try #require(bed.recognizer.soundHeard)
+    try #require(await eventually {
+        guard loop.hasRunningPipeline, let recognizer = bed.startedRecognizer else { return false }
+        return recognizer !== earlier && recognizer.soundHeard != nil
+    })
+    let recognizer = try #require(bed.startedRecognizer)
+    return (recognizer, try #require(recognizer.soundHeard))
 }
 
+/// When something happened, for a test that compares two moments by the clock.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+private final class Moment {
+    var at: ContinuousClock.Instant?
+}
+
+// What a hold hears and sends.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)), .enabled(if: VoiceTestBed.canBuildAudioEngines))
 struct PushToTalkTests {
     @Test func releasingAHoldWithOnlyAPeriodSendsNothing() async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
-        let held = try await press(loop, talkingOn: bed)
-        bed.recognizer.hear(" . ", over: held, isFinal: true)
+        let first = try await press(loop, talkingOn: bed)
+        first.recognizer.hear(" . ", over: first.held, isFinal: true)
         try #require(await eventually { loop.state == .listening(partial: ".") })
 
         loop.endTalking()
 
         try #require(await eventually { loop.state == .listening(partial: "") })
         // The next hold confirms the consumer has read past the released hold.
-        _ = try await press(loop, talkingOn: bed)
-        bed.recognizer.hear("Version 2.1 is ready.", over: try #require(bed.recognizer.soundHeard), isFinal: true)
+        let second = try await press(loop, talkingOn: bed)
+        second.recognizer.hear("Version 2.1 is ready.", over: second.held, isFinal: true)
         loop.endTalking()
         #expect(await eventually { sent.texts == ["Version 2.1 is ready."] })
     }
@@ -2402,47 +2387,36 @@ struct PushToTalkTests {
         #expect(!loop.canTalk)
     }
 
-    @Test(arguments: [true, false])
-    func eachHoldStartsAndReleasesItsOwnRecording(echoCancellation: Bool) async throws {
+    @Test func eachHoldRecordsOnAnEngineOfItsOwnThatStopsAfterTheRelease() async throws {
         let bed = VoiceTestBed()
-        bed.hasVoiceProcessing = echoCancellation
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
+        let output = try outputEngine(on: bed)
 
         for count in 1...2 {
-            _ = try await press(loop, talkingOn: bed)
-            let engine = try #require(bed.audio.engines.last)
-            let recognizer = bed.recognizer
-            #expect(engine.isRunning)
-            #expect(bed.recognizers.count == count)
+            let hold = try await press(loop, talkingOn: bed)
+            let microphone = try #require(bed.audio.engines.last)
+            #expect(bed.audio.engines.count == 1 + count)
+            #expect(microphone !== output)
+            #expect(microphone.isRunning)
+            #expect(bed.recognizers.filter(\.isStarted).count == count)
 
             loop.endTalking()
 
             #expect(!loop.isTalking)
             #expect(!loop.hasRunningPipeline)
-            #expect(!engine.isRunning)
             #expect(loop.canTalk)
-            #expect(await eventually { recognizer.isCancelled })
-            #expect(recognizer.finalizations.count == 1)
-            #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+            // The microphone runs on only until its last audio is in.
+            #expect(await eventually { !microphone.isRunning })
+            #expect(await eventually { hold.recognizer.isCancelled })
+            #expect(hold.recognizer.finalizations.count == 1)
+            #expect(output.isRunning)
         }
+        // A hold never turns voice processing on: nothing plays while it records.
+        #expect(bed.voiceProcessingAttempts == 0)
     }
 
-    @Test func aConfigurationChangeDuringAReplyRestartsOnlyPlayback() async throws {
-        let bed = VoiceTestBed()
-        let loop = try await pushToTalkLoop(on: bed)
-        defer { loop.stop() }
-        loop.speak(longReply)
-        let engine = try #require(bed.audio.engines.first)
-        engine.stop()
-        postConfigurationChange(for: engine)
-
-        #expect(await eventually { bed.audio.engines.count == 2 })
-        #expect(bed.systemVoiceTexts.count == 2)
-        #expect(bed.recognizers.isEmpty)
-    }
-
-    @Test func aReplyDuringPermissionStartupPlaysWithoutRecording() async throws {
+    @Test func aReplyArrivingAsTheLoopStartsPlaysWithoutRecording() async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()
         loop.isPushToTalk = true
@@ -2452,11 +2426,13 @@ struct PushToTalkTests {
         defer { loop.stop() }
 
         #expect(bed.systemVoiceTexts == ["Hello."])
-        #expect(await eventually { bed.audio.engines.last?.isRunning == false })
-        #expect(bed.recognizers.isEmpty)
+        #expect(await eventually { loop.state == .listening(partial: "") })
+        #expect(bed.audio.playedFrames > 0)
+        #expect(bed.audio.engines.count == 1)
+        #expect(bed.startedRecognizer == nil)
     }
 
-    @Test func releasingWhileTheRecognizerStartsStopsTheEngineAndAllowsAnotherPress() async throws {
+    @Test func releasingWhileTheRecognizerStartsStopsTheMicrophoneAndAllowsAnotherPress() async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
@@ -2468,25 +2444,26 @@ struct PushToTalkTests {
         }
         loop.beginTalking()
 
-        try #require(await eventually { bed.recognizers.count == 2 && loop.hasRunningPipeline })
+        try #require(await eventually { bed.recognizers.filter(\.isStarted).count == 2 && loop.hasRunningPipeline })
+        // The recognizer of the press that was let go is dropped.
         #expect(await eventually { bed.recognizers.first?.isCancelled == true })
+        #expect(bed.startedRecognizer !== bed.recognizers.first)
         #expect(loop.isTalking)
         loop.endTalking()
-        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(await eventually { microphoneEngines(on: bed).allSatisfy { !$0.isRunning } })
+        #expect(try outputEngine(on: bed).isRunning)
     }
 
-    @Test(arguments: [true, false])
-    func whatIsSaidDuringAHoldIsSentOnceAfterTheReleaseAndNotAtAPause(echoCancellation: Bool) async throws {
+    @Test func whatIsSaidDuringAHoldIsSentOnceAfterTheReleaseAndNotAtAPause() async throws {
         let bed = VoiceTestBed()
-        bed.hasVoiceProcessing = echoCancellation
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
 
-        let held = try await press(loop, talkingOn: bed)
-        bed.recognizer.hear("Hello", over: held)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        recognizer.hear("Hello", over: held)
         #expect(await eventually { loop.state == .listening(partial: "Hello") })
-        bed.recognizer.hear("Hello there.", over: held, isFinal: true)
+        recognizer.hear("Hello there.", over: held, isFinal: true)
         #expect(await eventually { loop.state == .listening(partial: "Hello there.") })
         // Many times the pause threshold, with nothing more heard: still held, so not sent.
         try await settle(.milliseconds(500))
@@ -2497,8 +2474,8 @@ struct PushToTalkTests {
         #expect(await eventually { sent.texts == ["Hello there."] })
         #expect(loop.state == .listening(partial: ""))
         // Sent once the recognizer finalized the audio through the release, after the words.
-        #expect(bed.recognizer.finalizations.count == 1)
-        #expect(try #require(bed.recognizer.finalizations.first) >= held.upperBound)
+        #expect(recognizer.finalizations.count == 1)
+        #expect(try #require(recognizer.finalizations.first) >= held.upperBound)
         try await settle()
         #expect(sent.texts == ["Hello there."])
     }
@@ -2508,19 +2485,18 @@ struct PushToTalkTests {
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
-        let held = try await press(loop, talkingOn: bed)
-        let recognizer = bed.recognizer
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
         recognizer.hear("Hello", over: held, isFinal: true)
         try #require(await eventually { loop.state == .listening(partial: "Hello") })
         try #require(await eventually { (recognizer.soundHeard?.upperBound ?? 0) > held.upperBound + 0.5 })
 
-        // The release should be 250 ms before the finalization target. Put words on either
+        // The recording should end 250 ms before the finalization target. Put words on either
         // side of that boundary. Without the trailing silence both would be sent.
         recognizer.whenFinalizing = { through in
-            let release = through.seconds - 0.25
-            #expect((recognizer.soundHeard?.upperBound ?? 0) <= release)
-            recognizer.hear("there.", over: (release - 0.1)...(release - 0.01), isFinal: true)
-            recognizer.hear("Mhm.", over: (release + 0.01)...(release + 0.1), isFinal: true)
+            let recorded = through.seconds - 0.25
+            #expect((recognizer.soundHeard?.upperBound ?? 0) <= recorded)
+            recognizer.hear("there.", over: (recorded - 0.1)...(recorded - 0.01), isFinal: true)
+            recognizer.hear("Mhm.", over: (recorded + 0.01)...(recorded + 0.1), isFinal: true)
         }
         loop.endTalking()
 
@@ -2532,8 +2508,7 @@ struct PushToTalkTests {
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
-        let held = try await press(loop, talkingOn: bed)
-        let recognizer = bed.recognizer
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
         try #require(await eventually { (recognizer.soundHeard?.upperBound ?? 0) > held.upperBound + 0.2 })
 
         // One volatile phrase is replaced by two final results.
@@ -2553,9 +2528,8 @@ struct PushToTalkTests {
         defer { loop.stop() }
         loop.pauseThreshold = .milliseconds(1500)
         let sent = UtteranceLog(loop)
-        let held = try await press(loop, talkingOn: bed)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
         // The recognizer is slow to finalize.
-        let recognizer = bed.recognizer
         var reportedAt: ContinuousClock.Instant?
         recognizer.whenFinalizing = { through in
             try? await Task.sleep(for: .seconds(2))
@@ -2565,10 +2539,11 @@ struct PushToTalkTests {
 
         loop.endTalking()
         #expect(!loop.hasRunningPipeline)
-        #expect(await eventually { !bed.recognizer.finalizations.isEmpty })
+        #expect(await eventually { !recognizer.finalizations.isEmpty })
         try await settle()
         #expect(sent.texts.isEmpty)
-        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        // The microphone is off while the recognizer finishes.
+        #expect(microphoneEngines(on: bed).allSatisfy { !$0.isRunning })
 
         try #require(await eventually { sent.texts == ["Hello there."] })
         let reported = try #require(reportedAt)
@@ -2592,9 +2567,9 @@ struct PushToTalkTests {
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
-        let held = try await press(loop, talkingOn: bed)
-        bed.recognizer.whenFinalizing = { _ in try? await Task.sleep(for: .seconds(30)) }
-        bed.recognizer.hear("Hello there", over: held)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        recognizer.whenFinalizing = { _ in try? await Task.sleep(for: .seconds(30)) }
+        recognizer.hear("Hello there", over: held)
         #expect(await eventually { loop.state == .listening(partial: "Hello there") })
 
         loop.endTalking()
@@ -2609,12 +2584,11 @@ struct PushToTalkTests {
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
-        let held = try await press(loop, talkingOn: bed)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
 
-        bed.recognizer.hear("Hello there.", over: held, isFinal: true)
+        recognizer.hear("Hello there.", over: held, isFinal: true)
         #expect(await eventually { loop.state == .listening(partial: "Hello there.") })
         // As it finalizes, the recognizer reports a word timed beyond the end of the input.
-        let recognizer = bed.recognizer
         recognizer.whenFinalizing = { through in
             recognizer.hear("Mhm.", over: (through.seconds + 0.1)...(through.seconds + 0.5), isFinal: true)
         }
@@ -2635,7 +2609,7 @@ struct PushToTalkTests {
         try #require(await eventually { loop.hasRunningPipeline })
         loop.endTalking()
 
-        #expect(await eventually { bed.recognizer.finalizations.count == 1 })
+        #expect(await eventually { bed.startedRecognizer?.finalizations.count == 1 })
         try await settle()
         #expect(sent.texts.isEmpty)
         #expect(loop.state == .listening(partial: ""))
@@ -2650,11 +2624,10 @@ struct PushToTalkTests {
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
-        let held = try await press(loop, talkingOn: bed)
-        bed.recognizer.hear("Hello", over: held)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        recognizer.hear("Hello", over: held)
         #expect(await eventually { loop.state == .listening(partial: "Hello") })
         // The last result and the end of the stream arrive together.
-        let recognizer = bed.recognizer
         recognizer.whenFinalizing = { through in
             recognizer.hear("Hello there.", over: held.lowerBound...through.seconds, isFinal: true)
         }
@@ -2664,70 +2637,87 @@ struct PushToTalkTests {
     }
 
     /// Presses, says "Hello there." and releases, with the recognizer slow to finalize, so the
-    /// release is still waiting for it.
-    private func releaseWaitingForTheRecognizer(_ loop: VoiceLoop, on bed: VoiceTestBed) async throws {
-        let held = try await press(loop, talkingOn: bed)
-        bed.recognizer.hear("Hello there.", over: held, isFinal: true)
+    /// release is still waiting for it. Returns the hold's recognizer.
+    private func releaseWaitingForTheRecognizer(_ loop: VoiceLoop, on bed: VoiceTestBed) async throws -> ScriptedRecognizer {
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        recognizer.hear("Hello there.", over: held, isFinal: true)
         #expect(await eventually { loop.state == .listening(partial: "Hello there.") })
-        bed.recognizer.whenFinalizing = { _ in try? await Task.sleep(for: .seconds(30)) }
+        recognizer.whenFinalizing = { _ in try? await Task.sleep(for: .seconds(30)) }
         loop.endTalking()
-        #expect(await eventually { bed.recognizer.finalizations.count == 1 })
-    }
-
-    @Test func changingSettingsAfterReleaseDoesNotRestartTheEngine() async throws {
-        let bed = VoiceTestBed()
-        let loop = try await pushToTalkLoop(on: bed)
-        defer { loop.stop() }
-        let sent = UtteranceLog(loop)
-        try await releaseWaitingForTheRecognizer(loop, on: bed)
-        #expect(sent.texts.isEmpty)
-
-        loop.pausesOtherAudio = false
-
-        #expect(await eventually { sent.texts == ["Hello there."] })
-        #expect(bed.recognizers.count == 1)
-        #expect(!loop.hasRunningPipeline)
-        #expect(loop.state == .listening(partial: ""))
+        #expect(await eventually { recognizer.finalizations.count == 1 })
+        return recognizer
     }
 
     @Test func aReleasedHoldIsSentWithWhatWasHeardWhenVoiceModeStopsMeanwhile() async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed)
         let sent = UtteranceLog(loop)
-        try await releaseWaitingForTheRecognizer(loop, on: bed)
+        _ = try await releaseWaitingForTheRecognizer(loop, on: bed)
         #expect(sent.texts.isEmpty)
 
-        // Adam lets go and closes the sheet at once.
+        // Adam lets go and, a moment later, closes the sheet.
         loop.stop()
 
         #expect(await eventually { sent.texts == ["Hello there."] })
         #expect(loop.state == .off)
     }
 
-    @Test func aHoldStillHeldWhenTheEngineIsRebuiltIsDroppedButCarriesOn() async throws {
+    @Test func aHoldReleasedAsTheSheetClosesIsStillSent() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        let sent = UtteranceLog(loop)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        recognizer.hear("Hello there.", over: held, isFinal: true)
+        #expect(await eventually { loop.state == .listening(partial: "Hello there.") })
+
+        // Released and closed in one go, before the microphone's last audio is in.
+        loop.endTalking()
+        loop.stop()
+
+        #expect(await eventually { sent.texts == ["Hello there."] })
+        #expect(loop.state == .off)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+    }
+
+    @Test func aHoldStillHeldWhenVoiceModeStopsIsDropped() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        let sent = UtteranceLog(loop)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        recognizer.hear("Never mind.", over: held, isFinal: true)
+        #expect(await eventually { loop.state == .listening(partial: "Never mind.") })
+
+        loop.stop()
+
+        #expect(loop.state == .off)
+        #expect(!loop.isTalking)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(await eventually { recognizer.isCancelled })
+        try await settle()
+        #expect(sent.texts.isEmpty)
+    }
+
+    @Test func changingPauseOtherAudioDuringAHoldKeepsItAndAppliesFromTheNextOne() async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
-        let held = try await press(loop, talkingOn: bed)
-        bed.recognizer.hear("Never mind.", over: held, isFinal: true)
-        #expect(await eventually { loop.state == .listening(partial: "Never mind.") })
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        #expect(bed.sessionCalls.last == .activate(.holding, pausingOtherAudio: true))
 
         loop.pausesOtherAudio = false
 
-        // What it heard goes with the old engine, as an utterance in progress does hands-free.
-        #expect(await eventually { bed.recognizers.count == 2 && bed.recognizer.isStarted })
+        // Nothing is rebuilt: the same microphone and recognizer carry on.
         #expect(loop.isTalking)
-        #expect(loop.state == .listening(partial: ""))
-        try await settle()
-        #expect(sent.texts.isEmpty)
-        // The hold carries on into the new engine.
-        #expect(await eventually { bed.recognizer.soundHeard != nil })
-        let heard = try #require(bed.recognizer.soundHeard)
-        bed.recognizer.hear("Hello.", over: heard, isFinal: true)
-        #expect(await eventually { loop.state == .listening(partial: "Hello.") })
+        #expect(loop.hasRunningPipeline)
+        recognizer.hear("Hello.", over: held, isFinal: true)
         loop.endTalking()
         #expect(await eventually { sent.texts == ["Hello."] })
+        #expect(bed.recognizers.filter(\.isStarted).count == 1)
+        #expect(microphoneEngines(on: bed).count == 1)
+
+        _ = try await press(loop, talkingOn: bed)
+        #expect(bed.sessionCalls.last == .activate(.holding, pausingOtherAudio: false))
     }
 
     @Test func aPressStopsTheReplyAndOneArrivingDuringTheHoldWaitsForTheRelease() async throws {
@@ -2758,6 +2748,7 @@ struct PushToTalkTests {
         #expect(await eventually { loop.state == .speaking })
         #expect(await eventually { loop.state == .listening(partial: "") })
         #expect(bed.audio.playedFrames > playedWhenPressed)
+        #expect(bed.systemVoiceTexts == [longReply, "Hi."])
         try await settle()
         #expect(loop.state == .listening(partial: ""))
     }
@@ -2767,71 +2758,722 @@ struct PushToTalkTests {
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
-        try await releaseWaitingForTheRecognizer(loop, on: bed)
-        let first = bed.recognizer
+        let first = try await releaseWaitingForTheRecognizer(loop, on: bed)
 
         let second = try await press(loop, talkingOn: bed)
+        #expect(second.recognizer !== first)
         #expect(await eventually { first.isCancelled })
         #expect(await eventually { sent.texts == ["Hello there."] })
-        first.hear("Late.", over: second, isFinal: true)
-        bed.recognizer.hear("Again.", over: second, isFinal: true)
+        first.hear("Late.", over: second.held, isFinal: true)
+        second.recognizer.hear("Again.", over: second.held, isFinal: true)
         loop.endTalking()
 
         #expect(await eventually { sent.texts == ["Hello there.", "Again."] })
     }
 
-    @Test func turningPushToTalkOffListensHandsFreeAgain() async throws {
+    @Test func turningPushToTalkOffStopsTheLoopAndItStartsAgainHandsFree() async throws {
         let bed = VoiceTestBed()
         let loop = try await pushToTalkLoop(on: bed)
         defer { loop.stop() }
         let sent = UtteranceLog(loop)
-        let held = try await press(loop, talkingOn: bed)
-        bed.recognizer.hear("Hello.", over: held, isFinal: true)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        recognizer.hear("Hello.", over: held, isFinal: true)
         #expect(await eventually { loop.state == .listening(partial: "Hello.") })
         bed.audio.isVoicePresent = false
 
         loop.isPushToTalk = false
 
-        // The hold ends, and what it heard is sent at a pause, as hands-free.
+        // The hold ends unsent, and push-to-talk's audio goes with it.
+        #expect(loop.state == .off)
         #expect(!loop.isTalking)
-        #expect(await eventually { sent.texts == ["Hello."] })
-        // Without a press, the microphone is heard, and what it says is sent.
-        bed.audio.isVoicePresent = true
-        let heard = try #require(bed.recognizer.soundHeard)
-        #expect(await eventually { (bed.recognizer.soundHeard?.upperBound ?? 0) > heard.upperBound + 1 })
-        bed.audio.isVoicePresent = false
-        bed.recognizer.hear("Again.", over: later, isFinal: true)
-        #expect(await eventually { sent.texts == ["Hello.", "Again."] })
-        // And a press does nothing.
-        loop.beginTalking()
-        #expect(!loop.isTalking)
-    }
-
-    @Test func thePressPlaysItsCueAndReleaseStopsTheEngineImmediately() async throws {
-        let bed = VoiceTestBed()
-        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
-        defer { loop.stop() }
-        loop.beginTalking()
-        #expect(await eventually { bed.audio.playedFrames > 0 })
-        #expect(await cuesPlayOut(on: bed))
-        loop.endTalking()
         #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(bed.sessionState == nil)
+        // A press does nothing.
+        loop.beginTalking()
+        #expect(!loop.isTalking)
+
+        // Started again, it hears the microphone without a press, and sends at a pause.
+        try await loop.start()
+        #expect(loop.hasRunningPipeline)
+        bed.recognizer.hear("Again.", over: 0...1, isFinal: true)
+        #expect(await eventually { sent.texts == ["Again."] })
     }
 
-    @Test func withoutEchoCancellationTheMicrophoneOpensOnceTheStartCueHasPlayed() async throws {
+    @Test func turningPushToTalkOnWhileListeningHandsFreeGivesUpTheMicrophone() async throws {
         let bed = VoiceTestBed()
-        bed.hasVoiceProcessing = false
-        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        let loop = try await startedLoop(on: bed)
         defer { loop.stop() }
-        bed.audio.isVoicePresent = true
+        let handsFree = try #require(bed.audio.engines.last)
+        let listening = bed.recognizer
+
+        loop.isPushToTalk = true
+
+        #expect(loop.canTalk)
+        #expect(loop.state == .listening(partial: ""))
+        #expect(!handsFree.isRunning)
+        #expect(!loop.hasRunningPipeline)
+        #expect(await eventually { listening.isCancelled })
+        // Push-to-talk's own engine plays, on a session that can't record.
+        #expect(bed.audio.engines.count == 2)
+        #expect(bed.audio.engines.last?.isRunning == true)
+        #expect(bed.sessionState == .idle)
+        // And a press records.
+        _ = try await press(loop, talkingOn: bed)
+        loop.endTalking()
+    }
+
+    @Test func aPressWhoseRecognizerCannotStartStopsPushToTalkAndSaysWhy() async throws {
+        let bed = VoiceTestBed()
+        // The recognizer for the first press is made as push-to-talk opens.
+        bed.recognizerStartError = TestFailure()
+        let loop = try await pushToTalkLoop(on: bed)
+        var failure: (any Error)?
+        loop.onPushToTalkStartFailed = { failure = $0 }
 
         loop.beginTalking()
 
+        #expect(await eventually { loop.state == .off })
+        #expect(failure is TestFailure)
+        #expect(!loop.isTalking)
+        #expect(!loop.canTalk)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(bed.sessionState == nil)
+    }
+
+    @Test func aPressWhoseMicrophoneCannotStartStopsPushToTalkAndSaysWhy() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        var failure: (any Error)?
+        loop.onPushToTalkStartFailed = { failure = $0 }
+        bed.audio.nextEngineCannotStart = true
+
+        loop.beginTalking()
+
+        #expect(await eventually { loop.state == .off })
+        #expect(failure != nil)
+        #expect(!loop.isTalking)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(bed.startedRecognizer == nil)
+        #expect(bed.sessionState == nil)
+    }
+
+    @Test func aPressTheSessionRefusesStopsPushToTalkAndSaysWhy() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        var failure: (any Error)?
+        loop.onPushToTalkStartFailed = { failure = $0 }
+        // A call has the audio.
+        bed.sessionActivationError = TestFailure()
+
+        loop.beginTalking()
+
+        #expect(await eventually { loop.state == .off })
+        #expect(failure is TestFailure)
+        #expect(!loop.isTalking)
+        // No microphone engine was made.
+        #expect(bed.audio.engines.count == 1)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        // The session it had before the refusal is given up.
+        #expect(bed.sessionCalls.last == .deactivate)
+        #expect(bed.sessionDeactivationsWhileRunning == 0)
+    }
+
+    @Test func aHoldWhoseMicrophoneStopsItselfCarriesOnWithTheSameRecognizer() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        let sent = UtteranceLog(loop)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        let microphone = try #require(bed.audio.engines.last)
+
+        // As a new engine can on the iPhone, right after it starts.
+        microphone.stop()
+        postConfigurationChange(for: microphone)
+
+        #expect(await eventually { microphone.isRunning })
+        #expect(loop.isTalking)
+        #expect(loop.hasRunningPipeline)
+        let heard = recognizer.heardFrames
+        #expect(await eventually { recognizer.heardFrames > heard })
+        recognizer.hear("Hello.", over: held, isFinal: true)
+        loop.endTalking()
+        #expect(await eventually { sent.texts == ["Hello."] })
+        #expect(bed.recognizers.filter(\.isStarted).count == 1)
+        #expect(microphoneEngines(on: bed).count == 1)
+    }
+
+    @Test func aHoldWhoseMicrophoneCannotRestartIsCancelledAndTheNextPressRecords() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        let sent = UtteranceLog(loop)
+        let first = try await press(loop, talkingOn: bed)
+        first.recognizer.hear("Never mind.", over: first.held, isFinal: true)
+        #expect(await eventually { loop.state == .listening(partial: "Never mind.") })
+        let microphone = try #require(bed.audio.engines.last)
+
+        try bed.audio.breakEngine(microphone)
+        postConfigurationChange(for: microphone)
+
+        #expect(await eventually { !loop.isTalking })
+        #expect(loop.canTalk)
+        #expect(loop.state == .listening(partial: ""))
+        #expect(!loop.hasRunningPipeline)
+        #expect(await eventually { first.recognizer.isCancelled })
+        // Lifting the finger sends nothing, and the next press starts afresh.
+        loop.endTalking()
+        let second = try await press(loop, talkingOn: bed)
+        second.recognizer.hear("Again.", over: second.held, isFinal: true)
+        loop.endTalking()
+        #expect(await eventually { sent.texts == ["Again."] })
+    }
+
+    @Test func aRecognizerThatGivesUpDuringAHoldCancelsIt() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        let sent = UtteranceLog(loop)
+        let (recognizer, held) = try await press(loop, talkingOn: bed)
+        recognizer.hear("Never mind.", over: held, isFinal: true)
+        #expect(await eventually { loop.state == .listening(partial: "Never mind.") })
+
+        recognizer.fail(TestFailure())
+
+        #expect(await eventually { !loop.isTalking })
+        #expect(loop.canTalk)
+        #expect(loop.state == .listening(partial: ""))
+        #expect(await eventually { microphoneEngines(on: bed).allSatisfy { !$0.isRunning } })
+        loop.endTalking()
+        try await settle()
+        #expect(sent.texts.isEmpty)
+    }
+}
+
+// What push-to-talk plays, and what it asks of the audio session.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)), .enabled(if: VoiceTestBed.canBuildAudioEngines))
+struct PushToTalkAudioTests {
+    @Test func openingMakesARecognizerAheadAndClosingGivesEverythingUp() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        // The first press finds its recognizer made, and not started.
+        #expect(await eventually { bed.recognizers.count == 1 })
+        #expect(bed.startedRecognizer == nil)
+
+        loop.stop()
+
+        #expect(loop.state == .off)
+        #expect(bed.audio.engines.count == 1)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(bed.sessionCalls == [.activate(.idle, pausingOtherAudio: true), .deactivate])
+        #expect(bed.sessionDeactivationsWhileRunning == 0)
+        #expect(await eventually { bed.recognizers.allSatisfy(\.isCancelled) })
+        #expect(bed.recognizers.count == 1)
+    }
+
+    @Test func aHoldRecordsOnASessionThatCanAndOtherAudioComesBackWhenItEnds() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        let output = try outputEngine(on: bed)
+
+        _ = try await press(loop, talkingOn: bed)
+        #expect(bed.sessionState == .holding)
+        loop.endTalking()
+
+        // iOS brings other apps' audio back only when the session is deactivated, which it
+        // refuses while an engine runs: the microphone is off and the output paused by then.
+        #expect(await eventually { bed.sessionState == .idle })
+        #expect(bed.sessionCalls == [
+            .activate(.idle, pausingOtherAudio: true),
+            .activate(.holding, pausingOtherAudio: true),
+            .deactivate,
+            .activate(.idle, pausingOtherAudio: true),
+        ])
+        #expect(bed.sessionDeactivationsWhileRunning == 0)
+        #expect(output.isRunning)
+        // It plays as before.
+        loop.speak("Hi.")
+        #expect(await eventually { loop.state == .speaking })
+        #expect(await eventually { loop.state == .listening(partial: "") })
+        #expect(bed.audio.playedFrames > 0)
+    }
+
+    @Test func repliesInARowTurnOtherAudioDownOnceAndGiveItBackAMomentAfterTheLast() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        let idled = Moment()
+        bed.whenSessionActivates = { state in
+            if state == .idle { idled.at = .now }
+        }
+
+        loop.speak("One.")
+        // Long, so the test finds it still being said.
+        loop.speak(longReply)
+        #expect(bed.sessionState == .speaking)
+        try #require(await eventually { bed.systemVoiceTexts == ["One.", longReply] && loop.state == .speaking })
+        // When the last reply ends: `state` changes next as it does.
+        let ended = Moment()
+        withObservationTracking {
+            _ = loop.state
+        } onChange: {
+            MainActor.assumeIsolated { ended.at = .now }
+        }
+
+        try #require(await eventually { bed.sessionState == .idle })
+        #expect(bed.sessionCalls == [
+            .activate(.idle, pausingOtherAudio: true),
+            .activate(.speaking, pausingOtherAudio: true),
+            .deactivate,
+            .activate(.idle, pausingOtherAudio: true),
+        ])
+        #expect(bed.sessionDeactivationsWhileRunning == 0)
+        #expect(try outputEngine(on: bed).isRunning)
+        // Not the instant the reply ended, so one that follows closely finds it turned down.
+        let idledAt = try #require(idled.at)
+        let endedAt = try #require(ended.at)
+        #expect(endedAt.duration(to: idledAt) >= VoiceLoop.idleSessionDelay)
+    }
+
+    @Test func withPauseOtherAudioOffRepliesAndHoldsLeaveOtherAudioAlone() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, pausingOtherAudio: false)
+        defer { loop.stop() }
+
+        loop.speak("Hi.")
+        #expect(await eventually { loop.state == .speaking })
+        #expect(await eventually { loop.state == .listening(partial: "") })
+        // A reply plays on the idle session, mixed with other audio.
+        #expect(bed.sessionCalls == [.activate(.idle, pausingOtherAudio: false)])
+
+        _ = try await press(loop, talkingOn: bed)
+        loop.endTalking()
+        #expect(await eventually { bed.sessionState == .idle })
+        // Nothing was paused, so there is nothing to bring back with a deactivation.
+        #expect(bed.sessionCalls == [
+            .activate(.idle, pausingOtherAudio: false),
+            .activate(.holding, pausingOtherAudio: false),
+            .activate(.idle, pausingOtherAudio: false),
+        ])
+    }
+
+    @Test func aSessionRefusedAsPushToTalkOpensIsSetUpByTheNextReply() async throws {
+        let bed = VoiceTestBed()
+        // A call has the audio as the sheet opens.
+        bed.sessionActivationError = TestFailure()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+
+        try await loop.start()
+        defer { loop.stop() }
+
+        #expect(loop.canTalk)
+        #expect(bed.sessionState == nil)
+        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        // A reply meanwhile waits.
+        loop.speak("One.")
+        #expect(loop.state == .listening(partial: ""))
+        #expect(bed.systemVoiceTexts.isEmpty)
+
+        bed.sessionActivationError = nil
+        loop.speak("Two.")
+
+        #expect(await eventually { bed.systemVoiceTexts == ["One.", "Two."] })
+        #expect(await eventually { loop.state == .listening(partial: "") })
+        #expect(bed.audio.playedFrames > 0)
+        #expect(bed.audio.engines.count == 1)
+    }
+
+    @Test func aReplyCutOffWhenTheOutputEngineStopsItselfIsSaidAgain() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        loop.speak(longReply)
+        #expect(await eventually { bed.audio.playedFrames > 0 })
+        let engine = try outputEngine(on: bed)
+
+        // As when AirPods connect while it plays.
+        engine.stop()
+        postConfigurationChange(for: engine)
+
+        #expect(await eventually { bed.systemVoiceTexts == [longReply, longReply] })
+        #expect(engine.isRunning)
+        #expect(await eventually { loop.state == .listening(partial: "") })
+        // The same engine, and nothing recorded.
+        #expect(bed.audio.engines.count == 1)
+        #expect(bed.startedRecognizer == nil)
+    }
+
+    @Test func aReplyAStoppedOutputEngineGivesBackIsNotTakenForPlayed() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        loop.speak(longReply)
+        loop.speak("Next.")
+        #expect(await eventually { bed.audio.playedFrames > 0 })
+        let engine = try outputEngine(on: bed)
+
+        // The engine stops under the reply, and nothing has told the loop yet.
+        engine.stop()
+        try await settle()
+
+        // The reply isn't over, so the next one doesn't start on an engine that can't play.
+        #expect(loop.state == .speaking)
+        #expect(bed.systemVoiceTexts == [longReply])
+
+        // Once the loop hears of the stop, the engine starts again and the reply starts over.
+        postConfigurationChange(for: engine)
+        #expect(await eventually { bed.systemVoiceTexts == [longReply, longReply, "Next."] })
+        #expect(await eventually { loop.state == .listening(partial: "") })
+    }
+
+    @Test func afterTheSystemsAudioServicesRestartPushToTalkBuildsItsOutputAgain() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        loop.speak(longReply)
+        #expect(await eventually { bed.audio.playedFrames > 0 })
+        let first = try outputEngine(on: bed)
+
+        loop.mediaServicesWereReset()
+
+        #expect(!first.isRunning)
+        #expect(bed.audio.engines.count == 2)
+        #expect(bed.audio.engines.last?.isRunning == true)
+        #expect(loop.canTalk)
+        // The reply it cut off starts over on the new engine.
+        #expect(await eventually { bed.systemVoiceTexts == [longReply, longReply] })
+        #expect(await eventually { loop.state == .listening(partial: "") })
+    }
+
+    @Test func theStartCuePlaysBeforeTheRecordingBeginsAndIsNotInIt() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        // Loud in every frame, so the recording shows exactly where it began.
+        bed.audio.voiceNeverPauses = true
+        bed.audio.isVoicePresent = true
+        // The test renders, so it knows how far the cue has got.
+        bed.audio.rendersAutomatically = false
+
+        loop.beginTalking()
+        try #require(await eventually { bed.startedRecognizer != nil })
+        let recognizer = try #require(bed.startedRecognizer)
+        // One pass: half the cue has played, and the microphone has delivered a buffer.
+        bed.audio.render(passes: 1)
+        try #require(await eventually { recognizer.heardFrames > 0 })
+        try await settle()
+        let heardDuringTheCue = recognizer.heardFrames
+
+        // The recording hasn't begun: the recognizer got that buffer as silence.
+        #expect(bed.audio.playedFrames > 0)
+        #expect(loop.isTalking)
+        #expect(!loop.hasRunningPipeline)
+        #expect(recognizer.soundHeard == nil)
+
+        // The rest of the cue.
+        bed.audio.render(passes: 3)
         try #require(await eventually { loop.hasRunningPipeline })
-        // The microphone would hear the cue as loud as it plays, so it stays muted meanwhile.
-        try await settle(.milliseconds(200))
-        #expect(bed.recognizer.soundHeard == nil)
-        #expect(await eventually { bed.recognizer.soundHeard != nil })
+        bed.audio.rendersAutomatically = true
+        try #require(await eventually { recognizer.soundHeard != nil })
+        let heard = try #require(recognizer.soundHeard)
+        #expect(heard.lowerBound >= Double(heardDuringTheCue) / recognizer.audioFormat.sampleRate)
+        let cue = soundingFrames(of: .listeningStarted)
+        #expect(abs(bed.audio.playedFrames - cue) <= cue / 10)
+        loop.endTalking()
+    }
+
+    @Test func withoutCuesTheRecordingBeginsAtThePress() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        bed.audio.voiceNeverPauses = true
+
+        let (_, held) = try await press(loop, talkingOn: bed)
+
+        // The microphone's first buffer is in the recording.
+        #expect(held.lowerBound < 0.1)
+        #expect(bed.audio.playedFrames == 0)
+        loop.endTalking()
+    }
+
+    @Test func theStopCuePlaysOnceTheMicrophoneIsOff() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        _ = try await press(loop, talkingOn: bed)
+        let microphone = try #require(bed.audio.engines.last)
+        bed.audio.rendersAutomatically = false
+        let played = bed.audio.playedFrames
+
+        loop.endTalking()
+        // The pass in which the microphone delivers its last audio. No cue sounds in it.
+        bed.audio.render(passes: 1)
+        #expect(bed.audio.playedFrames == played)
+        try #require(await eventually { !microphone.isRunning })
+
+        bed.audio.render(passes: 12)
+        #expect(playedOneStopCue(on: bed, since: played))
+        bed.audio.rendersAutomatically = true
+    }
+
+    @Test func aHoldPlaysTheRisingTapsBeforeItAndTheFallingTapsAfter() async throws {
+        let bed = VoiceTestBed()
+        bed.audio.recordsOutput = true
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let engine = try outputEngine(on: bed)
+
+        _ = try await press(loop, talkingOn: bed)
+        let pressed = bed.audio.output(of: engine)
+        let startCue = try #require(pressed.firstIndex { abs($0) >= 0.001 })
+        #expect(risesInPitch(pressed, from: startCue))
+
+        let releasedAt = bed.audio.output(of: engine).count
+        loop.endTalking()
+        // The stop cue is scheduled as the microphone goes off.
+        #expect(await eventually { microphoneEngines(on: bed).allSatisfy { !$0.isRunning } })
+        #expect(await cuesPlayOut(on: bed))
+
+        let released = bed.audio.output(of: engine)
+        let stopCue = try #require(released[releasedAt...].firstIndex { abs($0) >= 0.001 })
+        #expect(fallsInPitch(released, from: stopCue))
+        let expected = soundingFrames(of: .listeningStarted) + soundingFrames(of: .listeningStopped)
+        #expect(abs(bed.audio.playedFrames - expected) <= expected / 10)
+        // Once the stop cue has played, other apps' audio comes back.
+        #expect(await eventually { bed.sessionState == .idle })
+        #expect(bed.sessionDeactivationsWhileRunning == 0)
+    }
+
+    @Test func aReleaseBeforeTheStartCueHasPlayedCutsItOffAndRecordsNothing() async throws {
+        let bed = VoiceTestBed()
+        // Short passes, so one ends in the silence between the cue's first two taps (30 ms
+        // long, 70 ms apart) and the cue is cut off there, with nothing left to die away.
+        bed.audio.framesPerPass = 2048
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let sent = UtteranceLog(loop)
+        bed.audio.voiceNeverPauses = true
+        bed.audio.isVoicePresent = true
+        bed.audio.rendersAutomatically = false
+
+        loop.beginTalking()
+        try #require(await eventually { bed.startedRecognizer != nil })
+        let recognizer = try #require(bed.startedRecognizer)
+        // The cue's first tap.
+        bed.audio.render(passes: 1)
+        let played = bed.audio.playedFrames
+        #expect(played > 0)
+        loop.endTalking()
+
+        #expect(!loop.isTalking)
+        #expect(await eventually { microphoneEngines(on: bed).allSatisfy { !$0.isRunning } })
+        #expect(await eventually { recognizer.isCancelled })
+        // Only the stop cue follows: the rest of the start cue never sounds.
+        bed.audio.render(passes: 12)
+        #expect(playedOneStopCue(on: bed, since: played))
+        bed.audio.rendersAutomatically = true
+        try await settle()
+        #expect(recognizer.soundHeard == nil)
+        #expect(sent.texts.isEmpty)
+        #expect(loop.canTalk)
+    }
+
+    @Test func aSessionChangeThatStopsTheOutputEngineRestartsItAndTheStartCueWaitsForIt() async throws {
+        let bed = VoiceTestBed()
+        bed.audio.recordsOutput = true
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let engine = try outputEngine(on: bed)
+        // As the iPhone's engine can when the session's category changes under it.
+        bed.whenSessionActivates = { state in
+            guard state == .holding else { return }
+            engine.stop()
+            postConfigurationChange(for: engine)
+        }
+        // Nothing renders between the press and the cue being scheduled.
+        bed.audio.rendersAutomatically = false
+        let pressedAt = bed.audio.output(of: engine).count
+
+        loop.beginTalking()
+        try #require(await eventually { bed.startedRecognizer != nil })
+        #expect(engine.isRunning)
+        bed.audio.rendersAutomatically = true
+        try #require(await eventually { loop.hasRunningPipeline })
+
+        // On an engine that has only just started, the cue waits for its output.
+        #expect(startCueSounds(in: bed.audio.output(of: engine), waitingFrom: pressedAt))
+        let cue = soundingFrames(of: .listeningStarted)
+        #expect(abs(bed.audio.playedFrames - cue) <= cue / 10)
+        loop.endTalking()
+    }
+
+    @Test func aCuePlaysBetweenHoldsAndWithAReplyButNotDuringAHold() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let chime = soundingFrames(of: .reaction)
+
+        // Between holds, on the idle session: other apps' audio carries on under it.
+        #expect(loop.play(.reaction))
+        #expect(await cuesPlayOut(on: bed))
+        #expect(abs(bed.audio.playedFrames - chime) <= chime / 10)
+        #expect(bed.sessionCalls == [.activate(.idle, pausingOtherAudio: true)])
+
+        // Not while the button is held: nothing sounds while the microphone is open.
+        _ = try await press(loop, talkingOn: bed)
+        let playedWhileHeld = bed.audio.playedFrames
+        #expect(!loop.play(.reaction))
+        #expect(await renderPassesGoBy(20, on: bed))
+        #expect(bed.audio.playedFrames == playedWhileHeld)
+        loop.endTalking()
+        #expect(await eventually { bed.sessionState == .idle })
+
+        // With a reply, which starts once the hold's last result is in.
+        loop.speak(longReply)
+        try #require(await eventually { loop.state == .speaking })
+        #expect(loop.play(.reaction))
+        #expect(await eventually { loop.state == .listening(partial: "") })
+    }
+
+    @Test func withSoundCuesOffNoCuePlays() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+
+        #expect(!loop.play(.reaction))
+        _ = try await press(loop, talkingOn: bed)
+        loop.endTalking()
+        #expect(await eventually { bed.sessionState == .idle })
+        #expect(await renderPassesGoBy(20, on: bed))
+
+        #expect(bed.audio.playedFrames == 0)
+    }
+
+    @Test func theWorkingTapsPlayBetweenHoldsAndWaitForAHoldToEnd() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let taps = soundingFrames(of: .agentWorking)
+
+        // Between holds they play at once.
+        loop.isAgentWorking = true
+        #expect(loop.hasPlayedWorkingCue)
+        #expect(await cuesPlayOut(on: bed))
+        #expect(abs(bed.audio.playedFrames - taps) <= taps / 10)
+        loop.isAgentWorking = false
+
+        // During a hold they wait, and play after its stop cue.
+        _ = try await press(loop, talkingOn: bed)
+        let playedWhileHeld = bed.audio.playedFrames
+        loop.isAgentWorking = true
+        #expect(!loop.hasPlayedWorkingCue)
+        #expect(await renderPassesGoBy(20, on: bed))
+        #expect(bed.audio.playedFrames == playedWhileHeld)
+
+        loop.endTalking()
+
+        #expect(await eventually { loop.hasPlayedWorkingCue })
+        #expect(await cuesPlayOut(on: bed))
+        let expected = soundingFrames(of: .listeningStopped) + taps
+        #expect(abs(bed.audio.playedFrames - playedWhileHeld - expected) <= expected / 10)
+    }
+
+    @Test func aReplyThatArrivedDuringTheHoldWaitsForTheStopCue() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        _ = try await press(loop, talkingOn: bed)
+        loop.speak("Done.")
+        // The test renders, to hold the stop cue at its start.
+        bed.audio.rendersAutomatically = false
+        let played = bed.audio.playedFrames
+
+        loop.endTalking()
+        // The microphone's last audio, and then the release finishes with nothing heard.
+        bed.audio.render(passes: 1)
+        try #require(await eventually { bed.startedRecognizer?.isCancelled == true })
+        try await settle()
+        #expect(loop.state == .listening(partial: ""))
+        #expect(bed.systemVoiceTexts.isEmpty)
+
+        // Render only the cue. Its end starts the reply.
+        bed.audio.render(passes: 12)
+        try #require(await eventually { loop.state == .speaking })
+        #expect(playedOneStopCue(on: bed, since: played))
+        #expect(bed.systemVoiceTexts == ["Done."])
+        let afterCue = bed.audio.playedFrames
+        bed.audio.rendersAutomatically = true
+        #expect(await eventually { loop.state == .listening(partial: "") })
+        #expect(bed.audio.playedFrames > afterCue)
+    }
+
+    @Test func aDeviceChangeCancelsOnlyTheHoldAndPlaysTheStopCue() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let sent = UtteranceLog(loop)
+        let first = try await press(loop, talkingOn: bed)
+        first.recognizer.hear("Never mind.", over: first.held, isFinal: true)
+        #expect(await eventually { loop.state == .listening(partial: "Never mind.") })
+        let played = bed.audio.playedFrames
+
+        // AirPods connect.
+        bed.reportRouteChange(isDeviceChange: true, from: builtIn, to: airPods)
+
+        #expect(await eventually { !loop.isTalking })
+        #expect(loop.state == .listening(partial: ""))
+        #expect(loop.canTalk)
+        #expect(!loop.hasRunningPipeline)
+        #expect(await eventually { microphoneEngines(on: bed).allSatisfy { !$0.isRunning } })
+        #expect(await cuesPlayOut(on: bed))
+        #expect(playedOneStopCue(on: bed, since: played))
+        #expect(try outputEngine(on: bed).isRunning)
+        try await settle()
+        #expect(sent.texts.isEmpty)
+
+        // A new hold must observe the new devices, including the Mac's default-device poll.
+        bed.audioDevices = airPods
+        _ = try await press(loop, talkingOn: bed)
+        bed.audioDevices = builtIn
+        #if os(iOS)
+        bed.reportRouteChange(isDeviceChange: true, from: airPods, to: builtIn)
+        #endif
+        try #require(await eventually { !loop.isTalking })
+        #expect(loop.canTalk)
+        #expect(!loop.hasRunningPipeline)
+        #expect(await eventually { microphoneEngines(on: bed).allSatisfy { !$0.isRunning } })
+    }
+
+    @Test func aDeviceChangeBetweenHoldsChangesNothing() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+
+        bed.reportRouteChange(isDeviceChange: true, from: builtIn, to: airPods)
+        try await settle()
+
+        // Nothing was recording, so there is nothing to stop, and no stop cue.
+        #expect(loop.canTalk)
+        #expect(loop.state == .listening(partial: ""))
+        #expect(bed.audio.playedFrames == 0)
+        #expect(try outputEngine(on: bed).isRunning)
+        #expect(bed.sessionCalls == [.activate(.idle, pausingOtherAudio: true)])
+    }
+
+    @Test func aReplyQueuedDuringAHoldIsSaidAfterADeviceChangeCancelsIt() async throws {
+        let bed = VoiceTestBed()
+        let loop = try await pushToTalkLoop(on: bed)
+        defer { loop.stop() }
+        _ = try await press(loop, talkingOn: bed)
+        loop.speak("Done.")
+
+        bed.reportRouteChange(isDeviceChange: true, from: builtIn, to: airPods)
+
+        #expect(await eventually { bed.systemVoiceTexts == ["Done."] })
+        #expect(await eventually { loop.state == .listening(partial: "") })
+        #expect(!loop.isTalking)
     }
 }
 

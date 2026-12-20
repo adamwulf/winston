@@ -28,6 +28,8 @@ package final class OfflineAudio {
     /// Every sample that came out of the speaker while `recordsOutput` was on, silent ones too, in
     /// the order they were rendered, at 48 kHz: for tests that check which sounds played together.
     package private(set) var output: [Float] = []
+    /// The same, kept apart for each engine.
+    private var outputs: [ObjectIdentifier: [Float]] = [:]
     /// When true, the next engine made can't start, as when the hardware rejects the formats.
     package var nextEngineCannotStart = false
     /// How many frames each render pass pulls through an engine made from now on, at 48 kHz:
@@ -45,6 +47,21 @@ package final class OfflineAudio {
     package var isVoicePresent: Bool {
         get { microphone.isVoicePresent.load(ordering: .relaxed) }
         set { microphone.isVoicePresent.store(newValue, ordering: .relaxed) }
+    }
+
+    /// Whether the talking the pretend microphone hears never pauses: loud in every frame, for
+    /// a test that must know exactly which frames were let through. Otherwise it comes in
+    /// bursts, as a voice does.
+    package var voiceNeverPauses: Bool {
+        get { microphone.neverPauses.load(ordering: .relaxed) }
+        set { microphone.neverPauses.store(newValue, ordering: .relaxed) }
+    }
+
+    /// Every sample that came out of `engine` alone while `recordsOutput` was on, as `output`
+    /// keeps them for all the engines together. With more than one engine running, `output`
+    /// holds a pass of each in turn, so where a sound is in it says nothing; here it does.
+    package func output(of engine: AVAudioEngine) -> [Float] {
+        outputs[ObjectIdentifier(engine)] ?? []
     }
 
     /// A new engine that renders offline, with the pretend microphone as its input.
@@ -148,7 +165,9 @@ package final class OfflineAudio {
             }
             playedFrames += (0..<frames).count { abs(samples[$0]) >= 0.001 }
             if recordsOutput {
-                self.output += UnsafeBufferPointer(start: samples, count: frames)
+                let rendered = UnsafeBufferPointer(start: samples, count: frames)
+                self.output += rendered
+                outputs[ObjectIdentifier(engine), default: []] += rendered
             }
             // Within each pass; a crossing between two passes is missed, one per 4096 frames.
             playedZeroCrossings += (0..<max(frames - 1, 0)).count { index in
@@ -190,12 +209,14 @@ package enum OfflineAudioError: Error {
 /// What the offline engines' input nodes read.
 private final class Microphone: Sendable {
     let isVoicePresent = Atomic<Bool>(false)
+    /// Whether the talking is one unbroken tone rather than bursts.
+    let neverPauses = Atomic<Bool>(false)
     /// Frames read so far, which is the microphone's clock.
     private let framesRead = Atomic<Int>(0)
 
     /// Fills `buffer` with `frameCount` frames: silence, or someone talking. Talking is a
     /// 440 Hz tone at half scale in bursts (0.4 s of every second of audio), because a steady
-    /// tone is soon taken for a loud room, not a voice.
+    /// tone is soon taken for a loud room, not a voice; unbroken with `neverPauses`.
     func fill(_ buffer: AVAudioPCMBuffer, frameCount: AVAudioFrameCount) {
         let frames = min(frameCount, buffer.frameCapacity)
         buffer.frameLength = frames
@@ -203,10 +224,11 @@ private final class Microphone: Sendable {
         let sampleRate = buffer.format.sampleRate
         let start = framesRead.add(Int(frames), ordering: .relaxed).oldValue
         let isTalking = isVoicePresent.load(ordering: .relaxed)
+        let isSteady = neverPauses.load(ordering: .relaxed)
         let step = 2 * Float.pi * 440 / Float(sampleRate)
         for frame in 0..<Int(frames) {
             let seconds = Double(start + frame) / sampleRate
-            let isBurst = isTalking && seconds.truncatingRemainder(dividingBy: 1) < 0.4
+            let isBurst = isTalking && (isSteady || seconds.truncatingRemainder(dividingBy: 1) < 0.4)
             let sample = isBurst ? 0.5 * sinf(step * Float(start + frame)) : 0
             for channel in 0..<Int(buffer.format.channelCount) {
                 channels[channel][frame] = sample

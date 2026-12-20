@@ -70,6 +70,10 @@ package struct VoiceEnvironment: Sendable {
     /// press of the AirPods stem (see `VoiceLoop.isInputMuted`). Nil unless a test sets it, so
     /// the tests don't make themselves the system's Now Playing app.
     package var makeNowPlaying: (@MainActor @Sendable () -> any NowPlaying)?
+    /// The iOS audio session as push-to-talk sets it up while its sheet is open. Nothing unless
+    /// set: the Mac has no audio session, and the tests share one process, so they record what
+    /// the loop asks for instead.
+    package var pushToTalkSession: PushToTalkSession
 
     package init(
         requestPermissions: @escaping @MainActor @Sendable () async throws -> Void,
@@ -86,7 +90,8 @@ package struct VoiceEnvironment: Sendable {
         setKokoroUnchosenSince: @escaping @MainActor @Sendable (Date?) -> Void,
         systemVoiceWillSay: @escaping @MainActor @Sendable (String) -> Void = { _ in },
         setInputMuted: @escaping @MainActor @Sendable (Bool) throws -> Void = { _ in },
-        makeNowPlaying: (@MainActor @Sendable () -> any NowPlaying)? = nil
+        makeNowPlaying: (@MainActor @Sendable () -> any NowPlaying)? = nil,
+        pushToTalkSession: PushToTalkSession = .none
     ) {
         self.requestPermissions = requestPermissions
         self.makeRecognizer = makeRecognizer
@@ -103,6 +108,7 @@ package struct VoiceEnvironment: Sendable {
         self.systemVoiceWillSay = systemVoiceWillSay
         self.setInputMuted = setInputMuted
         self.makeNowPlaying = makeNowPlaying
+        self.pushToTalkSession = pushToTalkSession
     }
 }
 

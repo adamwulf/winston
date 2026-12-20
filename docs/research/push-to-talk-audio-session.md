@@ -1,0 +1,216 @@
+# Push-to-talk: always-on output, microphone only while held
+
+Status: design and implementation, 2026-12-20. **Nothing here has run on an
+iPhone.** The agent sandbox can't load audio components or reach a device, and
+Apple's pages couldn't be opened (search summaries only). The package tests
+cover the logic with offline engines and a stand-in for the audio session;
+what iOS itself does is listed under "To check on a device".
+
+How sure each claim is: **[Code]** read from Winston's source. **[Doc]**
+Apple's documentation as quoted in search results. **[Known]** long-standing
+API behavior, not re-checked. **[Report]** a developer's forum or GitHub
+report. **[Test]** unknown until tried on a device.
+
+## What Adam asked for
+
+Push-to-talk only; hands-free voice mode is not to change.
+
+- Output is on for as long as the sheet is open, so replies and cues are
+  instant.
+- The microphone is on only while the button is held. Between holds Siri and
+  other apps have it. (In the first push-to-talk, whose recording engine ran
+  the whole time behind a gate, "Hey Siri" didn't work between holds.)
+- Replies keep being spoken in the background and on the lock screen.
+- Other apps' audio carries on, except while Winston speaks or the button is
+  held.
+- On a press the rising taps play first and recording starts after them; on a
+  release the recording closes first and the falling taps play after it. No
+  haptic. The cues are never played while the microphone is open.
+- On AirPods a hold records from the iPhone's microphone.
+- No CallKit.
+
+## What it replaced
+
+Every press built a recording session from nothing (`.playAndRecord`,
+`.voiceChat`, a new engine with voice processing, a new recognizer), and every
+reply built a playback session and an engine from nothing. Between them no
+session was active, so nothing could sound, and iOS could suspend the app in
+the background. [Code, before this change]
+
+## What iOS permits
+
+- **Ducking begins when a session activates and ends when it deactivates.** A
+  session that never deactivates leaves other apps ducked. [Doc] [Report]
+- **Other apps resume only on a deactivation that notifies them.** [Known]
+- **Deactivating with running audio fails** (`isBusy`) and stops the engine.
+  [Doc] So the engine is paused first.
+- **From the background an app can only activate a mixable session.** A
+  non-mixable one fails with `cannotInterruptOthers`. [Doc] [Report] So from
+  the lock screen Winston can turn music down and pause spoken audio, but not
+  pause music outright.
+- **An app can't start recording from the background.** A press is always a
+  foreground touch. [Report]
+- **The microphone indicator follows input I/O, not the category.** [Report]
+- **An engine's input can't be given back once used.** The reported fix is two
+  engines, one to record and one to play. [Report]
+- **Bluetooth.** `.playAndRecord` with `.allowBluetoothHFP` moves AirPods to
+  the hands-free profile, for every app, and the switch from A2DP takes about
+  two seconds (one report: 20 to 36 s on iOS 27 with Spatial Audio while
+  another unit renders). `.allowBluetoothA2DP` without HFP keeps the output on
+  A2DP and records from the iPhone's microphone. [Doc] [Report]
+- **Siri** interrupts the session and reports the end, sometimes late.
+  Activating while she records fails with `siriIsRecording`. [Report] [Code]
+- **Voice processing** needs input and output on one engine and is slow to
+  start. A hold doesn't need it: nothing plays while it records.
+
+## The design as built
+
+Two engines and one session state machine, all push-to-talk only.
+
+- `PushToTalkAudio`: one engine that only plays (speech player, pitch shift,
+  cue player), running from when the sheet opens until it closes, and the
+  session behind it.
+- `HoldCapture`: an engine per hold with only the microphone tap, no voice
+  processing, feeding the recognizer through the existing `MicrophoneGate`.
+- `PushToTalkSession`: the seam to `AVAudioSession`, in `VoiceEnvironment`.
+  Tests record every call it gets. On the Mac it does nothing.
+
+| State | Category, mode, options | Other apps | Microphone |
+|---|---|---|---|
+| Idle | `.playback`, `.spokenAudio`, `[.mixWithOthers]` | Playing | Off |
+| Speaking | `.playback`, `.spokenAudio`, `[.duckOthers, .interruptSpokenAudioAndMixWithOthers]` | Music down, spoken audio paused | Off |
+| Holding | `.playAndRecord`, `.default`, `[.defaultToSpeaker, .allowBluetoothA2DP]` | Paused | On |
+
+With Pause Other Audio off, speaking is the idle session (no call at all) and
+a hold adds `.mixWithOthers`.
+
+| Change | Session calls | Engine |
+|---|---|---|
+| Sheet opens | Activate idle | Output starts; a recognizer is made ahead |
+| Idle to speaking | Activate speaking, in place, before the reply is rendered | None expected [Test] |
+| Speaking to idle, 500 ms after the last reply | Deactivate, activate idle | Output paused, then started |
+| To holding, at a press | Activate holding, in place | Microphone engine starts; output restarted if the change stopped it |
+| Holding to idle, after the stop cue | Deactivate, activate idle | Microphone already stopped; output paused, then started |
+| Sheet closes | Deactivate | Both stopped |
+
+**A press.** The session changes to holding, the rising taps play on the
+output engine, and meanwhile the recognizer made ahead is taken, the
+microphone engine starts and the recognizer starts, all behind the closed
+gate. When the taps' completion comes back, the gate opens 60 ms later. With
+sound cues off the gate opens at the touch. If the session change stopped the
+output engine, it is restarted and the taps wait 330 ms for its output, as
+the hands-free start cue does on a new engine.
+
+**A release.** The gate closes at the release time. The microphone runs on
+until its tap has delivered that moment (polled every 5 ms, 300 ms at most),
+then stops; 250 ms of silence go to the recognizer, and the falling taps play.
+When they have played the session goes back to idle.
+
+**Failures.**
+
+- The session refused as the sheet opens (a call): the sheet stays, and the
+  next reply, cue or press, an interruption ending, or the app coming to the
+  foreground tries again.
+- A press that can't start (session, microphone or recognizer): push-to-talk
+  ends and the app says why, as when hands-free can't start.
+- The output engine stops itself: restarted in place, up to 8 times in 10 s; a
+  reply cut off starts over and unfinished cues play again.
+- The microphone engine stops itself during a hold: restarted up to 3 times
+  with the same recognizer, then the hold is cancelled.
+- A device change during a hold cancels it with the stop cue; between holds it
+  does nothing.
+- An interruption cancels a hold and requeues the reply it cut off. The output
+  comes back when it ends, or at the next foreground. If iOS says not to
+  resume, queued replies are dropped.
+- The system's audio services restarting: the output is built again.
+
+## Where it differs from the plan
+
+- **No phase-zero device spike.** Adam was away from his Mac, so the whole
+  design was built on the recommended defaults, to be tried in a TestFlight
+  build.
+- **Start signal.** The plan had a haptic at the touch. Adam chose the taps
+  first, then recording.
+- **A reply's session change comes before its audio**, not after it is
+  scheduled, so a reply never starts on a session that then refuses it.
+- **The session is changed on the main actor**, in a task after the press, so
+  the button shows the press first. The plan had it off the main thread. If a
+  change proves slow on the iPhone, this is the first thing to revisit.
+- **The release wait is capped at 300 ms**, not 150.
+
+## To check on a device
+
+None of these can be learned from the tests.
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | Press and talk, on the speaker | Taps, then recording; how long from touch to taps, and to the end of the taps (`sessionMs`, `sincePressMs` below) |
+| 2 | Sheet open, not holding: "Hey Siri" and the side button | Siri answers; Winston's replies work again after her |
+| 3 | Sheet open, not holding, Music playing | Music at full volume and quality; no microphone indicator |
+| 4 | A reply arrives with Music, then with a podcast | Music turns down, the podcast pauses; both come back half a second after the reply |
+| 5 | Hold with Music playing | Music pauses; it comes back after the falling taps |
+| 6 | AirPods: hold and talk | Taps and replies in the AirPods at full quality; no two-second switch; the iPhone's microphone records |
+| 7 | Lock the iPhone with the sheet open, wait 15 minutes, have a bot reply | The reply is spoken |
+| 8 | Lock screen, Music playing, a reply arrives | Music turns down and comes back; no error in the log |
+| 9 | A phone call, and an alarm, with the sheet open | Replies work again afterwards |
+| 10 | Connect and remove AirPods between holds | The next reply plays on the new output |
+| 11 | Release right at the last word | The last word is in the message |
+| 12 | Talk in a noisy place | Recognition is no worse than before (holds no longer have noise suppression) |
+
+## Risks
+
+1. **Press latency.** The category change at each press is the price of
+   leaving the microphone free, and it is unmeasured.
+2. **A category change may stop the output engine.** It is restarted, but the
+   taps then wait 330 ms.
+3. **The moment after each reply and hold when the engine is paused** to give
+   other apps their audio back. A cue arriving then waits for it.
+4. **Activating from the background can fail** even for a mixable session (one
+   report, under CarPlay). The retries and the next foreground are the
+   fallback.
+5. **Battery.** Audio I/O runs for as long as the sheet is open.
+6. **No echo cancellation or noise suppression in a hold.** On the Mac other
+   apps' audio is no longer turned down during a hold, so music from its
+   speakers can reach the microphone.
+7. **App Store.** A silent engine that keeps an app alive can be rejected in
+   review. Only matters if Winston is ever distributed that way.
+
+## Reading a device log
+
+`grep label=voice.loop`:
+
+- `push-to-talk session changed`: `from`, `to` and `ms`, how long the session
+  call and any engine restart took, with the session's category and route.
+- `push-to-talk session change failed`: the same, with the error.
+- `push-to-talk microphone started`: `sessionMs` from the press reaching the
+  loop to the session being ready, `microphoneMs` to the recognizer having
+  started.
+- `push-to-talk recording began`: `sincePressMs` from the touch to the gate
+  opening. With sound cues on this includes the taps (170 ms) and their 60 ms
+  tail.
+- `push-to-talk reply started`: `sessionMs` for the change to speaking.
+  `push-to-talk reply played`: `firstAudioMs` from the reply starting to its
+  first audio reaching the player.
+- `push-to-talk output stopped` and `restarted`: the output engine stopped
+  itself; `source` says whether a session change or the hardware did it.
+- `push-to-talk hold cancelled`: `reason`.
+
+Each hold also writes a `voice.timeline` session of its own, as before.
+
+## Sources
+
+- [Configuring AVAudioSession to allow "Hey Siri" (Apple forums 724449)](https://developer.apple.com/forums/thread/724449)
+- [Disable Input Node for AVAudioEngine (Apple forums 682827)](https://developer.apple.com/forums/thread/682827)
+- [AVAudioSession blocks 20–36s on A2DP→HFP switch (Apple forums 853278)](https://developer.apple.com/forums/thread/853278)
+- [allowBluetoothA2DP (Apple docs)](https://developer.apple.com/documentation/avfaudio/avaudiosession/categoryoptions/1771735-allowbluetootha2dp)
+- [allowBluetoothHFP (Apple docs)](https://developer.apple.com/documentation/avfaudio/avaudiosession/categoryoptions-swift.struct/allowbluetoothhfp)
+- [setActive(_:error:) (Apple docs, isBusy on deactivation)](https://developer.apple.com/documentation/avfaudio/avaudiosession/setactive:error:)
+- [QA1631: Requesting Audio Session Preferences (ducking ends on deactivation)](https://developer.apple.com/library/archive/qa/qa1631/_index.html)
+- [cannotInterruptOthers reports (Apple forums 748239)](https://developer.apple.com/forums/thread/748239)
+- [Background-triggered audio: non-mixing activation and CarPlay (Apple forums 850170)](https://developer.apple.com/forums/thread/850170)
+- [setActive(true) fails after a phone call in the background (Apple forums 813278)](https://developer.apple.com/forums/thread/813278)
+- [CannotStartRecording when recording in the background (Apple forums 120038)](https://developer.apple.com/forums/thread/120038)
+- [Interruption-ended arrives only when Siri's answer card is dismissed (Apple forums 849429)](https://developer.apple.com/forums/thread/849429)
+- [Spoken audio ducked rather than paused (Apple forums 670691)](https://developer.apple.com/forums/thread/670691)
+- [Warm keyboard dictation without an idle microphone indicator (dictus-ios issue 430)](https://github.com/getdictus/dictus-ios/issues/430)
+- [iOS recording indicator (Vivox docs)](https://docs.unity.com/en-us/vivox-unity/developer-guide/ios/ios-recording-indicator)

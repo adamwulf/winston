@@ -1,6 +1,6 @@
 # Push-to-talk: why the start of what Adam says was lost
 
-This study measured the earlier always-on recording session. In the push-to-talk experiment described in the README, each hold starts a new engine. The timing below predates that startup delay.
+This study measured the first push-to-talk, whose recording session ran for as long as the sheet was open. Push-to-talk now records each hold on an engine of its own, after the start cue has played (README, "Push-to-talk"; `push-to-talk-audio-session.md`). The touch timing below still applies; the gate and cue timings don't.
 
 Status: findings and fix, 2026-12-16. Adam reported that with push-to-talk on,
 the microphone seemed to take half a second to a second to turn on after he

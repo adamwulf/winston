@@ -289,11 +289,16 @@ Inside it:
   talking.
 - **Push-to-talk** (added later): a long press on the mic button in text mode
   opens a sheet with one big button, held by a hold anywhere on the sheet but a
-  strip at its top, left for pulling the sheet down. A press stops any reply,
-  starts recording and plays the rising taps. A release stops the engine and
-  returns the microphone to Siri while the recognizer finishes the recorded
-  audio. Replies use playback only. Working taps and reaction sounds are
-  silent between holds. See the README's Push-to-talk section.
+  strip at its top, left for pulling the sheet down. While the sheet is open
+  an engine that only plays runs the whole time, so replies and cues start at
+  once, also in the background and on the lock screen. The microphone runs
+  only while the button is held, on an engine of its own per hold, and between
+  holds the session can't record, so Siri and other apps have the microphone.
+  A press stops any reply and plays the rising taps, and recording begins
+  once they have played. A release ends the recording, and the falling taps
+  play once the microphone is off. Working taps and reaction sounds play
+  between holds and with a reply, never during a hold. Hands-free voice mode
+  shares none of this. See the README's Push-to-talk section.
 
 ### Reactions
 
