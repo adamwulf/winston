@@ -20,9 +20,10 @@ final class Pipeline {
     /// Microphone audio in the analyzer's format, for `SpeechAnalyzer.start(inputSequence:)`.
     let inputs: AsyncStream<AnalyzerInput>
     private let inputContinuation: AsyncStream<AnalyzerInput>.Continuation
-    /// How far the microphone audio reaches, excluding any silence appended at release.
+    /// How far the microphone audio reaches on the analyzer's timeline.
     let fedAudio: FedAudioClock
-    /// Push-to-talk's mute, the voice loop's own, so a hold carries on into a rebuilt pipeline.
+    /// The voice loop's own gate, so the AirPods mute on the Mac carries on into a rebuilt
+    /// pipeline. Push-to-talk's holds record through it too, on `HoldCapture`.
     private let microphoneGate: MicrophoneGate
     /// Whether the microphone has heard someone talking, from its loudness.
     let voiceActivity = VoiceActivity()
@@ -31,7 +32,7 @@ final class Pipeline {
     /// The `voice.timeline` log for this listening session.
     let timeline: VoiceTimeline
     var recognizer: (any Recognizer)?
-    /// Reads final results even after a push-to-talk release stops the engine and its tasks.
+    /// Reads the recognizer's results.
     var listener: Task<Void, Never>?
     var tasks: [Task<Void, Never>] = []
     private let analyzerFormat: AVAudioFormat
@@ -179,21 +180,16 @@ final class Pipeline {
     }
 
     /// Stops listening and speaking, but leaves the engine running so a cue can still play.
-    func stopListening(trailingSilence: TimeInterval = 0) {
+    func stopListening() {
         for task in tasks { task.cancel() }
         tasks = []
         engine.inputNode.removeTap(onBus: 0)
         speech.player.stop()
-        // Append silence to the analyzer input only. The transcript ends at fedAudio.time.
-        let frames = AVAudioFrameCount(trailingSilence * analyzerFormat.sampleRate)
-        if let silence = silentBuffer(frames: frames, in: analyzerFormat) {
-            inputContinuation.yield(AnalyzerInput(buffer: silence))
-        }
         inputContinuation.finish()
     }
 
-    func tearDown(trailingSilence: TimeInterval = 0) {
-        stopListening(trailingSilence: trailingSilence)
+    func tearDown() {
+        stopListening()
         cuePlayer.stop()
         engine.stop()
     }
@@ -201,8 +197,9 @@ final class Pipeline {
     /// Runs on the audio thread: mutes what push-to-talk's gate doesn't keep, measures the
     /// loudness of what it keeps, records each buffer's times for the timeline log, and
     /// converts it for the analyzer. Last, once the analyzer has its buffer (or conversion has
-    /// failed), measures the whole buffer's level for the echo log.
-    private nonisolated static func microphoneTap(
+    /// failed), measures the whole buffer's level for the echo log. A push-to-talk hold's
+    /// microphone (`HoldCapture`) uses it too.
+    nonisolated static func microphoneTap(
         converter: AVAudioConverter,
         continuation: AsyncStream<AnalyzerInput>.Continuation,
         clock: FedAudioClock,

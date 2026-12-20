@@ -31,8 +31,30 @@ extension VoiceEnvironment {
         kokoroUnchosenSince: { UserDefaults.standard.object(forKey: kokoroUnchosenSinceKey) as? Date },
         setKokoroUnchosenSince: { UserDefaults.standard.set($0, forKey: kokoroUnchosenSinceKey) },
         setInputMuted: { try AVAudioApplication.shared.setInputMuted($0) },
-        makeNowPlaying: { LiveNowPlaying() }
+        makeNowPlaying: { LiveNowPlaying() },
+        pushToTalkSession: .live
     )
+}
+
+extension PushToTalkSession {
+    /// `AVAudioSession` on iOS. Nothing on the Mac, which has no audio session.
+    package static let live: PushToTalkSession = {
+        #if os(iOS)
+        PushToTalkSession(
+            activate: { state, pausingOtherAudio in
+                let configuration = state.configuration(pausingOtherAudio: pausingOtherAudio)
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(configuration.category, mode: configuration.mode, options: configuration.options)
+                try session.setActive(true)
+            },
+            deactivate: {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        )
+        #else
+        .none
+        #endif
+    }()
 }
 
 /// Where `VoiceEnvironment.live` keeps `kokoroUnchosenSince` in the standard user defaults.

@@ -488,7 +488,7 @@ struct VoiceModeTests {
 /// Push-to-talk, from the sheet a long press on the mic button opens: voice mode that hears only
 /// while the button is held.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(1)), .enabled(if: VoiceTestBed.canBuildAudioEngines))
 struct PushToTalkModeTests {
     @Test func sheetTitleFollowsTheReceivingBotsTypingActivity() async throws {
         let harness = Harness.withTwoBots()
@@ -522,18 +522,29 @@ struct PushToTalkModeTests {
         #expect(model.isVoiceMode)
         #expect(model.voiceLoop.isPushToTalk)
         #expect(model.voiceLoop.state == .listening(partial: ""))
-        #expect(harness.bed.audio.engines.isEmpty)
-        #expect(harness.bed.recognizers.isEmpty)
+        // Its engine for replies and cues runs, on a session that can't record, and nothing
+        // records until the button is held.
+        #expect(harness.bed.audio.engines.count == 1)
+        #expect(harness.bed.audio.engines.first?.isRunning == true)
+        #expect(harness.bed.sessionState == .idle)
+        #expect(harness.bed.startedRecognizer == nil)
+        #expect(!model.voiceLoop.hasRunningPipeline)
         #expect(harness.fake.requests.count == requestsBefore)
         harness.bed.audio.isVoicePresent = true
         model.voiceLoop.beginTalking()
-        try #require(await eventually { model.voiceLoop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
-        let held = try #require(harness.bed.recognizer.soundHeard)
-        harness.bed.recognizer.hear("Mark that read.", over: held, isFinal: true)
+        try #require(await eventually {
+            model.voiceLoop.hasRunningPipeline && harness.bed.startedRecognizer?.soundHeard != nil
+        })
+        let recognizer = try #require(harness.bed.startedRecognizer)
+        #expect(harness.bed.sessionState == .holding)
+        let microphone = try #require(harness.bed.audio.engines.last)
+        recognizer.hear("Mark that read.", over: try #require(recognizer.soundHeard), isFinal: true)
         try await settle()
         #expect(harness.fake.requests.count == requestsBefore)
         model.voiceLoop.endTalking()
-        #expect(harness.bed.audio.engines.last?.isRunning == false)
+        // The microphone goes off, and the session back to one that can't record.
+        #expect(await eventually { !microphone.isRunning })
+        #expect(await eventually { harness.bed.sessionState == .idle })
 
         #expect(await eventually {
             harness.fake.requests.last == .sendText(chatID: 1, text: "🎙️ Mark that read.")
@@ -545,7 +556,9 @@ struct PushToTalkModeTests {
         #expect(!model.isVoiceMode)
         #expect(!model.voiceLoop.isPushToTalk)
         #expect(model.voiceLoop.state == .off)
-        #expect(await eventually { harness.bed.recognizer.isCancelled })
+        #expect(harness.bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(harness.bed.sessionState == nil)
+        #expect(await eventually { harness.bed.recognizers.allSatisfy(\.isCancelled) })
     }
 
     @Test func changingDevicesCancelsTheHoldAndKeepsPushToTalkReadyForTheNextPress() async throws {
@@ -556,8 +569,8 @@ struct PushToTalkModeTests {
         let loop = model.voiceLoop
         harness.bed.audio.isVoicePresent = true
         loop.beginTalking()
-        try #require(await eventually { loop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
-        let first = harness.bed.recognizer
+        try #require(await eventually { loop.hasRunningPipeline && harness.bed.startedRecognizer?.soundHeard != nil })
+        let first = try #require(harness.bed.startedRecognizer)
         first.hear("Partial", over: try #require(first.soundHeard), isFinal: true)
         try #require(await eventually { loop.pushToTalkTranscript == "Partial" })
 
@@ -575,8 +588,11 @@ struct PushToTalkModeTests {
         // Lifting the interrupted press must not send it. The next press starts fresh.
         loop.endTalking()
         loop.beginTalking()
-        try #require(await eventually { loop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
-        let second = harness.bed.recognizer
+        try #require(await eventually {
+            guard loop.hasRunningPipeline, let recognizer = harness.bed.startedRecognizer else { return false }
+            return recognizer !== first && recognizer.soundHeard != nil
+        })
+        let second = try #require(harness.bed.startedRecognizer)
         second.hear("Try again.", over: try #require(second.soundHeard), isFinal: true)
         loop.endTalking()
         #expect(await eventually {
@@ -597,13 +613,15 @@ struct PushToTalkModeTests {
         await model.setPushToTalk(true)
         harness.bed.audio.isVoicePresent = true
         model.voiceLoop.beginTalking()
-        try #require(await eventually { model.voiceLoop.hasRunningPipeline && harness.bed.recognizer.soundHeard != nil })
-        let held = try #require(harness.bed.recognizer.soundHeard)
-        harness.bed.recognizer.hear("Mark that read.", over: held, isFinal: true)
+        try #require(await eventually {
+            model.voiceLoop.hasRunningPipeline && harness.bed.startedRecognizer?.soundHeard != nil
+        })
+        let recognizer = try #require(harness.bed.startedRecognizer)
+        recognizer.hear("Mark that read.", over: try #require(recognizer.soundHeard), isFinal: true)
         // The recognizer is slow to finalize, so the release is still waiting...
-        harness.bed.recognizer.whenFinalizing = { _ in try? await Task.sleep(for: .seconds(30)) }
+        recognizer.whenFinalizing = { _ in try? await Task.sleep(for: .seconds(30)) }
         model.voiceLoop.endTalking()
-        #expect(await eventually { harness.bed.recognizer.finalizations.count == 1 })
+        #expect(await eventually { recognizer.finalizations.count == 1 })
         let requestsBefore = harness.fake.requests.count
 
         // ...when a notification for the other bot opens its chat, and the sheet closes.
@@ -630,7 +648,9 @@ struct PushToTalkModeTests {
         model.selectedChatID = ChatID(2)
 
         await model.setVoiceMode(true)
-        harness.bed.recognizer.hear("Status?", over: 0...1, isFinal: true)
+        // Push-to-talk made a recognizer ahead that it never started. This is hands-free's.
+        let recognizer = try #require(harness.bed.startedRecognizer)
+        recognizer.hear("Status?", over: 0...1, isFinal: true)
 
         #expect(await eventually { harness.fake.requests.last == .sendText(chatID: 2, text: "🎙️ Status?") })
     }
@@ -646,21 +666,26 @@ struct PushToTalkModeTests {
         #expect(await eventually { model.voiceLoop.state == .speaking })
         #expect(await eventually { model.voiceLoop.state == .listening(partial: "") })
         #expect(harness.bed.audio.playedFrames > 0)
-        #expect(harness.bed.recognizers.isEmpty)
-        #expect(harness.bed.audio.engines.allSatisfy { !$0.isRunning })
+        // It played on push-to-talk's one engine, which runs on, and nothing recorded.
+        #expect(harness.bed.audio.engines.count == 1)
+        #expect(harness.bed.audio.engines.first?.isRunning == true)
+        #expect(harness.bed.startedRecognizer == nil)
+        await model.setPushToTalk(false)
     }
 
     @Test func aFailedPressLeavesPushToTalkAndReportsTheError() async throws {
         let harness = Harness()
         let model = harness.model
-        await model.setPushToTalk(true)
+        // The recognizer for the first press is made as push-to-talk opens.
         harness.bed.recognizerStartError = VoiceLoopError.speechModelUnavailable
+        await model.setPushToTalk(true)
         model.voiceLoop.beginTalking()
 
         #expect(await eventually { !model.isVoiceMode })
         #expect(!model.voiceLoop.isPushToTalk)
         #expect(model.errorMessage == userMessage(for: VoiceLoopError.speechModelUnavailable))
-        #expect(harness.bed.audio.engines.last?.isRunning == false)
+        #expect(harness.bed.audio.engines.allSatisfy { !$0.isRunning })
+        #expect(harness.bed.sessionState == nil)
     }
 
     @Test func aFailedStartLeavesPushToTalkOffAndSaysWhy() async throws {

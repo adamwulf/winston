@@ -66,8 +66,11 @@ private func framesPlayed(previewing text: String, by loop: VoiceLoop, on bed: V
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct InterruptionTests {
+    // Push-to-talk. The test bed stands in for its audio session (`bed.sessionCalls`), which
+    // doesn't know of an interruption: iOS deactivates the real one without being asked.
+
     @Test(arguments: [true, false])
-    func aPushToTalkReplyResumesWithoutStartingTheMicrophone(pauses: Bool) async throws {
+    func aPushToTalkReplyCutOffByAnInterruptionStartsOverAfterItWithoutRecording(pauses: Bool) async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()
         loop.isPushToTalk = true
@@ -76,82 +79,191 @@ struct InterruptionTests {
         defer { loop.stop() }
         loop.speak(longPreview)
         loop.speak("Next.")
-        let engine = try #require(bed.audio.engines.last)
-        let session = AVAudioSession.sharedInstance()
-        #expect(session.category == .playback)
-        #expect(session.categoryOptions.contains(.mixWithOthers) == !pauses)
+        let engine = try #require(bed.audio.engines.first)
+        // A reply turns other audio down only with the setting on.
+        #expect(bed.sessionState == (pauses ? .speaking : .idle))
 
-        engine.stop()
         postInterruption(.began)
         try #require(await eventually { loop.state == .listening(partial: "") })
+        // iOS has taken the session: the engine stops, and nothing is asked of the session.
+        #expect(!engine.isRunning)
+        let callsWhenInterrupted = bed.sessionCalls
         try await settle()
         loop.speak("Last.")
-        #expect(bed.audio.engines.count == 1)
+        #expect(bed.sessionCalls == callsWhenInterrupted)
+        #expect(bed.systemVoiceTexts == [longPreview])
         postInterruption(.ended, options: .shouldResume)
 
         #expect(await eventually { bed.systemVoiceTexts == [longPreview, longPreview, "Next.", "Last."] })
-        #expect(await eventually { bed.audio.engines.allSatisfy { !$0.isRunning } })
-        #expect(bed.recognizers.isEmpty)
+        #expect(await eventually { loop.state == .listening(partial: "") })
+        // The same engine plays again, and nothing recorded.
+        #expect(engine.isRunning)
+        #expect(bed.audio.engines.count == 1)
+        #expect(bed.startedRecognizer == nil)
         #expect(loop.canTalk)
     }
 
-    @Test func aReplyCanStartAfterSiriHandsOffWithoutAnInterruptionNotification() async throws {
+    @Test func aPushToTalkReplyStartsOnceSiriLetsGoWithoutAnInterruptionNotification() async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()
         loop.isPushToTalk = true
         try await loop.start()
         defer { loop.stop() }
 
-        bed.engineError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+        // Siri still has the audio: the session refuses to be set up for a reply.
+        bed.sessionActivationError = NSError(
+            domain: NSOSStatusErrorDomain,
+            code: AVAudioSession.ErrorCode.siriIsRecording.rawValue
+        )
         loop.speak("Hello.")
-        bed.engineError = nil
+        #expect(bed.systemVoiceTexts.isEmpty)
+        #expect(bed.refusedSessionActivations == 1)
+        bed.sessionActivationError = nil
 
+        // It tries again a moment later, with no interruption's end to prompt it.
         #expect(await eventually { bed.systemVoiceTexts == ["Hello."] })
-        #expect(bed.recognizers.isEmpty)
+        #expect(bed.refusedSessionActivations == 1)
+        #expect(bed.startedRecognizer == nil)
     }
 
-    @Test func aLateInterruptionEndResumesRepliesAfterOneSharedSetOfRetries() async throws {
+    @Test func aLateInterruptionEndResumesPushToTalkRepliesAfterOneSharedSetOfRetries() async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()
         loop.isPushToTalk = true
         try await loop.start()
         defer { loop.stop() }
         loop.handleInterruption(.began)
-        bed.engineError = NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.siriIsRecording.rawValue)
+        bed.sessionActivationError = NSError(
+            domain: NSOSStatusErrorDomain,
+            code: AVAudioSession.ErrorCode.siriIsRecording.rawValue
+        )
         loop.speak("One.")
         postDidBecomeActive()
-        try #require(await eventually { bed.engineAttempts > 0 })
+        try #require(await eventually { bed.refusedSessionActivations > 0 })
 
         loop.speak("Two.")
-        try #require(await eventually { bed.engineAttempts >= 4 })
+        // The foreground's attempt to bring the output back, then the reply's first try and
+        // its three retries: five in all, and the second reply adds none.
+        try #require(await eventually { bed.refusedSessionActivations >= 5 })
         try await settle(.milliseconds(400))
-        #expect(bed.engineAttempts == 4)
-        bed.engineError = nil
+        #expect(bed.refusedSessionActivations == 5)
+        bed.sessionActivationError = nil
         postInterruption(.ended, options: .shouldResume)
 
         #expect(await eventually { bed.systemVoiceTexts == ["One.", "Two."] })
-        #expect(bed.recognizers.isEmpty)
+        #expect(bed.startedRecognizer == nil)
     }
 
-    @Test func releasingDuringAnInterruptionPreventsRecordingFromResuming() async throws {
+    @Test func aPushToTalkHoldCancelledByAnInterruptionDoesNotRecordAgainByItself() async throws {
         let bed = VoiceTestBed()
         let loop = bed.makeLoop()
         loop.isPushToTalk = true
         try await loop.start()
         defer { loop.stop() }
         loop.beginTalking()
-        try #require(await eventually { loop.hasRunningPipeline })
-        #expect(AVAudioSession.sharedInstance().category == .playAndRecord)
+        // The recording begins while the recognizer is still starting.
+        try #require(await eventually { loop.hasRunningPipeline && bed.startedRecognizer != nil })
+        #expect(bed.sessionState == .holding)
+        let recognizer = try #require(bed.startedRecognizer)
+        let microphone = try #require(bed.audio.engines.last)
 
         loop.handleInterruption(.began)
+        #expect(!loop.isTalking)
+        #expect(!loop.hasRunningPipeline)
+        #expect(!microphone.isRunning)
         loop.endTalking()
         loop.handleInterruption(.ended(shouldResume: true))
         try await settle()
 
-        #expect(bed.recognizers.count == 1)
-        #expect(bed.recognizer.isCancelled)
-        #expect(bed.audio.engines.allSatisfy { !$0.isRunning })
+        // The output is back, on a session that can't record, and the microphone stays off
+        // until the next press.
+        #expect(bed.audio.engines.count == 2)
+        #expect(bed.audio.engines.first?.isRunning == true)
+        #expect(!microphone.isRunning)
+        #expect(bed.sessionState == .idle)
+        #expect(bed.recognizers.filter(\.isStarted).count == 1)
+        #expect(recognizer.isCancelled)
         #expect(loop.canTalk)
+    }
+
+    @Test func anInterruptionThatMayNotBeResumedDropsPushToTalksQueuedRepliesAndKeepsItReady() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop()
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+        loop.speak(longPreview)
+
+        loop.handleInterruption(.began)
+        loop.handleInterruption(.ended(shouldResume: false))
+        try await settle()
+
+        // The reply isn't said again, and the output is ready for the next one.
+        #expect(bed.systemVoiceTexts == [longPreview])
+        #expect(loop.canTalk)
+        #expect(bed.audio.engines.first?.isRunning == true)
+        loop.speak("Next.")
+        #expect(await eventually { bed.systemVoiceTexts == [longPreview, "Next."] })
+    }
+
+    @Test func pushToTalksWorkingTapsCutOffByAnInterruptionPlayAgainOnceItEnds() async throws {
+        let bed = VoiceTestBed()
+        let loop = bed.makeLoop(soundCues: true)
+        loop.isPushToTalk = true
+        try await loop.start()
+        defer { loop.stop() }
+        // Nothing renders, so the taps haven't sounded when the call comes in.
+        bed.audio.rendersAutomatically = false
+        defer { bed.audio.rendersAutomatically = true }
+        loop.isAgentWorking = true
+        #expect(loop.hasPlayedWorkingCue)
+
+        loop.handleInterruption(.began)
+        // Cut off unheard, so they are owed again.
+        #expect(!loop.hasPlayedWorkingCue)
+        loop.handleInterruption(.ended(shouldResume: true))
+
+        #expect(loop.hasPlayedWorkingCue)
+        bed.audio.rendersAutomatically = true
+        #expect(await cuesPlayOut(on: bed))
+        #expect(bed.audio.playedFrames > 0)
+    }
+
+    @Test func theLiveSessionIsSetUpForEachPushToTalkState() throws {
+        let session = AVAudioSession.sharedInstance()
+        let live = PushToTalkSession.live
+        defer { try? live.deactivate() }
+
+        // Idle only plays, mixed with other apps' audio.
+        try live.activate(.idle, true)
+        #expect(session.category == .playback)
+        #expect(session.mode == .spokenAudio)
+        #expect(session.categoryOptions.contains(.mixWithOthers))
+        #expect(!session.categoryOptions.contains(.duckOthers))
+
+        // A reply turns music down and pauses spoken audio, still without recording.
+        try live.activate(.speaking, true)
+        #expect(session.category == .playback)
+        #expect(session.mode == .spokenAudio)
+        #expect(session.categoryOptions.contains(.duckOthers))
+        #expect(session.categoryOptions.contains(.interruptSpokenAudioAndMixWithOthers))
+        // With "Pause Other Audio" off it leaves other audio alone.
+        try live.activate(.speaking, false)
+        #expect(session.category == .playback)
+        #expect(!session.categoryOptions.contains(.duckOthers))
+
+        // A hold records, through the speaker, with AirPods kept out of their hands-free
+        // profile.
+        try live.activate(.holding, true)
+        #expect(session.category == .playAndRecord)
+        #expect(session.mode == .default)
+        #expect(session.categoryOptions.contains(.defaultToSpeaker))
+        #expect(session.categoryOptions.contains(.allowBluetoothA2DP))
+        #expect(!session.categoryOptions.contains(.allowBluetoothHFP))
+        #expect(!session.categoryOptions.contains(.mixWithOthers))
+        try live.activate(.holding, false)
+        #expect(session.category == .playAndRecord)
+        #expect(session.categoryOptions.contains(.mixWithOthers))
     }
 
     @Test func anInterruptionPausesListeningAndItsEndResumesIt() async throws {

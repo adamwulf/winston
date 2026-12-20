@@ -54,8 +54,36 @@ package final class VoiceTestBed {
 
     /// Runs while the loop waits for permission, for tests of what happens meanwhile.
     package var whenRequestingPermissions: @MainActor () async -> Void = {}
+    /// Runs while the loop waits for a recognizer to be made, as it does for the speech model
+    /// to install.
+    package var whenMakingRecognizer: @MainActor () async -> Void = {}
     /// Runs while the loop waits for a recognizer to start.
     package var whenRecognizerStarts: @MainActor () async -> Void = {}
+
+    /// One thing push-to-talk asked of the iOS audio session.
+    package enum SessionCall: Equatable, Sendable {
+        case activate(PushToTalkSessionState, pausingOtherAudio: Bool)
+        case deactivate
+    }
+
+    /// Everything push-to-talk asked of the audio session, oldest first. A refused activation
+    /// is not among them.
+    package private(set) var sessionCalls: [SessionCall] = []
+    /// What the audio session is set up for; nil while it isn't active.
+    package private(set) var sessionState: PushToTalkSessionState?
+    /// When set, the session refuses to activate with it, as iOS does during a call.
+    package var sessionActivationError: (any Error)?
+    /// How many activations the session refused.
+    package private(set) var refusedSessionActivations = 0
+    /// When set, the session reports each deactivation as failed with it, after deactivating,
+    /// as iOS does when it finds audio still running.
+    package var sessionDeactivationError: (any Error)?
+    /// How many times the session was deactivated while an engine was running. iOS refuses
+    /// that, and other apps' audio then never comes back, so it must stay 0.
+    package private(set) var sessionDeactivationsWhileRunning = 0
+    /// Runs as the session is set up for a state, before the loop carries on: for a test of
+    /// what the change does to the engines, as when a new category stops them.
+    package var whenSessionActivates: @MainActor (PushToTalkSessionState) -> Void = { _ in }
 
     package init() {}
 
@@ -68,6 +96,7 @@ package final class VoiceTestBed {
                 }
             },
             makeRecognizer: { [self] in
+                await whenMakingRecognizer()
                 if let recognizerError {
                     throw recognizerError
                 }
@@ -106,7 +135,28 @@ package final class VoiceTestBed {
             now: { [self] in now },
             kokoroUnchosenSince: { [self] in kokoroUnchosenSince },
             setKokoroUnchosenSince: { [self] in kokoroUnchosenSince = $0 },
-            systemVoiceWillSay: { [self] in systemVoiceTexts.append($0) }
+            systemVoiceWillSay: { [self] in systemVoiceTexts.append($0) },
+            pushToTalkSession: PushToTalkSession(
+                activate: { [self] state, pausingOtherAudio in
+                    if let sessionActivationError {
+                        refusedSessionActivations += 1
+                        throw sessionActivationError
+                    }
+                    sessionCalls.append(.activate(state, pausingOtherAudio: pausingOtherAudio))
+                    sessionState = state
+                    whenSessionActivates(state)
+                },
+                deactivate: { [self] in
+                    if audio.engines.contains(where: \.isRunning) {
+                        sessionDeactivationsWhileRunning += 1
+                    }
+                    sessionCalls.append(.deactivate)
+                    sessionState = nil
+                    if let sessionDeactivationError {
+                        throw sessionDeactivationError
+                    }
+                }
+            )
         )
     }
 
@@ -140,6 +190,29 @@ package final class VoiceTestBed {
         }
         return recognizer
     }
+
+    /// The newest recognizer that has started: in push-to-talk, the one of the hold under way
+    /// or of the last hold. `recognizer` is no use there, because push-to-talk makes the next
+    /// press's recognizer ahead of time, and that one hasn't started.
+    package var startedRecognizer: ScriptedRecognizer? {
+        recognizers.last { $0.isStarted }
+    }
+
+    /// Whether this process can build audio engines with player nodes, which every test on a
+    /// test bed needs. A sandbox that hides the system's audio components can't: there
+    /// `AVAudioPlayerNode()` ends the process, so suites check this first
+    /// (`.enabled(if: VoiceTestBed.canBuildAudioEngines)`) and are skipped instead.
+    package nonisolated static let canBuildAudioEngines: Bool = {
+        // The component `AVAudioPlayerNode` is built on.
+        var player = AudioComponentDescription(
+            componentType: kAudioUnitType_Generator,
+            componentSubType: kAudioUnitSubType_ScheduledSoundPlayer,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0
+        )
+        return AudioComponentFindNext(nil, &player) != nil
+    }()
 }
 
 package enum VoiceTestBedError: Error {

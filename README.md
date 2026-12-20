@@ -174,7 +174,7 @@ xcodebuild -quiet -project App/Winston.xcodeproj -scheme Winston \
 
 ### What the tests run
 
-The tests run the real code. A test process can't have nine things, and each
+The tests run the real code. A test process can't have ten things, and each
 is reached through one seam. The seams are `package` declarations, so the app
 can't see them.
 
@@ -183,6 +183,7 @@ can't see them.
 | TDLib and a Telegram account | `TDLibRequests` and `TDLibClientSource` in `TelegramLink` | `FakeTDLib`: keeps a pretend account, walks TDLib's login states, and sends updates as TDLib's JSON |
 | Permission prompts and the speech model | `requestPermissions` and `makeRecognizer` in `VoiceEnvironment`, and the `Recognizer` it makes: `start(inputs:)`, `results`, `finish()` and `cancel()` | `VoiceTestBed` and `ScriptedRecognizer` let a test say what was heard. Asked to finish, the recognizer reads all input, reports its last volatile result again as final and ends the results stream. It notes where the audio it is fed was loud (`soundHeard`) |
 | A microphone and a speaker | `makeEngine` and `enableVoiceProcessing` in `VoiceEnvironment` | `OfflineAudio`: real `AVAudioEngine`s in offline rendering mode, with a meter on what was played |
+| The iOS audio session push-to-talk drives | `PushToTalkSession`, as `pushToTalkSession` in `VoiceEnvironment` | `VoiceTestBed`: keeps every call in order (`sessionCalls`), refuses to activate when a test says so, as iOS does during a call, and counts deactivations made while an engine runs, which iOS refuses |
 | The Kokoro voices' 335 MB model | `KokoroEngine`, as `kokoro` in `VoiceEnvironment` | `FakeKokoro`: loads when the test says so, renders each sentence as a 0.2 s tone, keeps track of whether its model is stored, and has the dictionary words and phoneme symbols the test gives it |
 | Apple's on-device language model | `PronunciationSuggester`, as `pronunciationSuggester` in `AppModel`'s package init | `FakePronunciationSuggester`: available unless the test gives a reason it isn't, answers each request with the next answer the test gave it, can hold each answer back until the test lets it go, and notes which requests were cancelled |
 | A system language and installed voices it can change | `languageCode` and `systemVoices` in `VoiceEnvironment` | `VoiceTestBed`: American English and the Mac's own voices unless a test sets others, and a record of each time the loop lists the voices |
@@ -195,6 +196,11 @@ update decoding and mapping, the `VoiceLoop` with its pipeline, converter,
 player and the real `AVSpeechSynthesizer`, and `AppModel` on top of both.
 `TelegramLinkTestSupport` and `VoiceLoopTestSupport` hold the stand-ins, so
 every test target shares them.
+
+The push-to-talk suites (`PushToTalkTests`, `PushToTalkAudioTests`,
+`PushToTalkModeTests`) are skipped where a process can't build audio engines
+at all, as in an agent's sandbox (`VoiceTestBed.canBuildAudioEngines`). Check
+that a run didn't skip them before trusting it.
 
 `KokoroRealModelTests` runs the real model through the real `VoiceLoop`, but
 only once the model is in `.build/kokoro-model` (or `WINSTON_KOKORO_MODEL_DIR`);
@@ -465,15 +471,21 @@ two always match, as App Store Connect requires.
 
 In text mode, a long press on the mic button (or its Push to Talk accessibility action) opens a sheet. Hold anywhere below the top strip to talk. Close or swipe down to return to text mode.
 
-In this experiment, opening the sheet checks permissions and leaves the microphone free for Siri. Each press stops any reply and starts a fresh recording session. Wait for the rising taps before speaking. Without echo cancellation the microphone stays muted for another 0.3 s after the taps.
+While the sheet is open, an engine that only plays runs the whole time, so replies and sound cues start at once, also with the app in the background or the iPhone locked. The microphone is on only while the button is held. Between holds the audio session can't record: Siri and other apps have the microphone, no microphone indicator shows, and other apps' audio plays on untouched.
 
-If Winston detects an audio device change while you’re holding the button, it cancels the hold without sending it and plays the stop cue. The sheet stays open. Press again to record on the new device.
+This design hasn't been tried on an iPhone yet. `docs/research/push-to-talk-audio-session.md` has the reasons for it and the list of what to check on a device.
 
-Releasing stops the engine and returns the audio session immediately, so there are no falling taps. Audio still buffered by the device can be cut short. Winston appends 250 ms of silence to the captured audio to help the recognizer finish the last word. Only words starting in the recording count. Winston sends one 🎙️ message when the results end. If four seconds pass, the sheet closes, or another press starts sooner, Winston sends what it has so far. An empty hold sends nothing.
+A press stops any reply, changes the session to one that can record, starts the microphone behind a closed gate, and then plays the rising taps: they never say "go" before the microphone runs. Recording begins once the taps have played, 60 ms after their last sound, so wait for them before speaking. With sound cues off it begins at the touch. Nothing of the taps is recorded. The recognizer starts while they play and reads what the microphone has queued for it, so a hold let go before the recognizer has started is still heard. The recognizer is made ahead of each press; if the first one isn't ready yet, as while the speech model installs, the taps wait for it. Each hold records on an engine of its own, without echo cancellation, since nothing plays while it records. With AirPods connected a hold still records from the iPhone's own microphone: switching the AirPods to theirs would take about two seconds on every press.
 
-Replies wait until the message is sent. They use a playback-only session that ends with the reply, leaving the microphone free between holds.
+If Winston detects an audio device change while you’re holding the button, it cancels the hold without sending it and plays the stop cue. The sheet stays open, and a reply that arrived during the hold is still spoken. Press again to record on the new device. Between holds a device change needs nothing: nothing records, and the engine that plays follows the new output.
 
-Between holds the recording engine is off, so the working taps and reaction sounds are silent.
+A release ends the recording at that moment. The microphone runs on for the instant its last audio takes to arrive, 300 ms at most, and then stops. Once it is off, the falling taps play, so the recording holds neither cue. A release before the rising taps have finished cuts them off and records nothing. Winston appends 250 ms of silence to the captured audio to help the recognizer finish the last word. Only words starting before the release count. Winston sends one 🎙️ message when the results end. If four seconds pass, the sheet closes, or another press starts sooner, Winston sends what it has so far. An empty hold sends nothing.
+
+Replies wait until the message is sent and the falling taps have played. Reaction sounds play between holds and with a reply. The working taps play between holds and never with a reply: they wait while one is said, and one that starts cuts them off. Nothing sounds while the button is held.
+
+With Pause Other Audio on, a reply turns other apps' music down and pauses their spoken audio, such as a podcast, and a hold pauses both. They come back as soon as a hold has ended, and half a second after the last reply, so replies that follow closely turn them down once. iOS brings other apps' audio back only when the session is deactivated, which it refuses while audio is running, so Winston pauses its engine for that moment and starts it again. With the setting off, replies and holds mix with other apps' audio. A change to the setting applies from the next reply or press: a reply being said and a hold being recorded keep the one they began with.
+
+A call, Siri or an alarm that takes the audio cancels a hold, and a reply it cut off starts over when it ends. If a press can't start recording, as while a call has the microphone, push-to-talk ends and the app says why. The same happens if speech recognition fails to start for a hold already let go, since what was said is lost.
 
 ## Kokoro voices
 

@@ -375,7 +375,8 @@ import Testing
     }
 }
 
-/// Where a push-to-talk hold begins, on the host clock, from when the button was touched.
+/// Where a push-to-talk hold begins when no start cue plays, on the host clock, from when the
+/// button was touched.
 @MainActor
 @Suite struct HoldStartTests {
     let now = AVAudioTime.hostTime(forSeconds: 1_000)
@@ -386,17 +387,12 @@ import Testing
 
     @Test func aHoldBeginsWhenTheButtonWasTouchedNotWhenThePressReachesTheLoop() {
         let touched = now - seconds(0.09)
-        #expect(VoiceLoop.holdStart(pressedAt: touched, now: now, cueWait: nil) == touched)
+        #expect(VoiceLoop.holdStart(pressedAt: touched, now: now) == touched)
     }
 
     @Test func withoutATouchTimeOrWithOneStillToComeTheHoldBeginsNow() {
-        #expect(VoiceLoop.holdStart(pressedAt: nil, now: now, cueWait: nil) == now)
-        #expect(VoiceLoop.holdStart(pressedAt: now + seconds(0.01), now: now, cueWait: nil) == now)
-    }
-
-    @Test func withoutEchoCancellationTheHoldBeginsOnceTheStartCuePlayingNowHasPlayed() {
-        let wait = seconds(0.47)
-        #expect(VoiceLoop.holdStart(pressedAt: now - seconds(0.09), now: now, cueWait: wait) == now + wait)
+        #expect(VoiceLoop.holdStart(pressedAt: nil, now: now) == now)
+        #expect(VoiceLoop.holdStart(pressedAt: now + seconds(0.01), now: now) == now)
     }
 
     @Test func aTouchsTimestampIsOnTheHostClock() {
