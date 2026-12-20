@@ -3620,6 +3620,9 @@ struct PushToTalkAudioTests {
         engine.stop()
         postConfigurationChange(for: engine)
         try #require(await eventually { !loop.hasPlayedWorkingCue })
+        // Nothing has given the hold's session up yet: what does, below, is the stopping. (The
+        // reply's tries run out after three quarters of a second, and the last one would.)
+        try #require(bed.sessionState == .holding)
         // The bot is done typing, so no taps play again, and the reply is dropped before its
         // next try: by stopping, or by a preview, here one with nothing to say.
         loop.isAgentWorking = false
