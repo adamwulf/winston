@@ -7,8 +7,9 @@ import WinstonCore
 
 /// Push-to-talk, opened by a long press on the mic button: one big button that listens while
 /// it is held, with a line under it saying what is going on. A hold anywhere below a strip at
-/// the top holds the button; the strip keeps the chat title, Close and room to pull down. The bottom
-/// bar puts voice mode in push-to-talk while this shows (`AppModel.setPushToTalk(_:)`);
+/// the top holds the button; the strip keeps the chat title, a 👍 for the bot's latest message,
+/// Close and room to pull down. The bottom bar puts voice mode in push-to-talk while this shows
+/// (`AppModel.setPushToTalk(_:)`);
 /// `VoiceLoop` does the rest.
 ///
 /// On iOS the hold starts on touch down, so the recording session can start right away.
@@ -35,6 +36,7 @@ struct PushToTalkSheet: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 Spacer()
+                thumbsUpButton
                 Button("Close") {
                     dismiss()
                 }
@@ -118,6 +120,19 @@ struct PushToTalkSheet: View {
             }
             // Like the hold, VoiceOver's action waits until the loop can talk, and says so.
             .disabled(!canTalk)
+    }
+
+    /// Adds Adam's 👍 to the bot's latest message, with a chime, or takes it off: filled while it's
+    /// on. In the strip, so a tap never starts talking, and it works during a hold too.
+    private var thumbsUpButton: some View {
+        let reply = model.pushToTalkLatestReply
+        let isOn = reply?.hasMyThumbsUp == true
+        return Button(isOn ? "Remove 👍" : "React 👍", systemImage: isOn ? "hand.thumbsup.fill" : "hand.thumbsup") {
+            Task { await model.toggleThumbsUpOnPushToTalkReply() }
+        }
+        .labelStyle(.iconOnly)
+        .imageScale(.large)
+        .disabled(reply == nil)
     }
 
     /// Keep the gesture enabled while recording starts, so even a short tap releases it.

@@ -308,7 +308,9 @@ Inside it:
   the same toggle. Once a 👍 Adam added shows, the message list scrolls just
   far enough to show it above the bottom bar. The coordinator sees both adding and
   removing a reaction, with a preview of the message text. No bot changes are
-  needed.
+  needed. The push-to-talk sheet has a 👍 button for the same toggle on the
+  bot's latest message, filled while Adam's 👍 is on it; adding one plays the
+  reaction chime (see the README's Push-to-talk section).
 - **Incoming:** reactions the coordinator adds (`ib tgreact`) arrive as
   `updateMessageInteractionInfo` and show under the bubble. There is no
   automatic 👀 "received" ack, so the app never waits for one. In voice mode,

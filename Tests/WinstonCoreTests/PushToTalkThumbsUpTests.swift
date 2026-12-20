@@ -1,0 +1,135 @@
+import Foundation
+import Testing
+import TelegramLink
+import TelegramLinkTestSupport
+import VoiceLoop
+import VoiceLoopTestSupport
+import WinstonCore
+
+/// The 👍 button on the push-to-talk sheet: Adam's 👍 on the bot's latest message in the chat
+/// push-to-talk sends to, added with the chime the bot's reactions play and removed silently.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct PushToTalkThumbsUpTests {
+    @Test func theButtonAddsAdamsThumbsUpToTheBotsLatestMessageThenRemovesIt() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        await model.setPushToTalk(true)
+        #expect(model.pushToTalkLatestReply?.id == MessageID(11))
+        #expect(model.pushToTalkLatestReply?.hasMyThumbsUp == false)
+
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 11, emoji: "👍"))
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
+
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(harness.fake.requests.last == .removeReaction(chatID: 1, messageID: 11, emoji: "👍"))
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == false })
+        #expect(model.errorMessage == nil)
+        // Without starting a conversation: nothing recorded, nothing sent.
+        #expect(!model.voiceLoop.isTalking)
+        #expect(harness.bed.recognizers.isEmpty)
+        #expect(!harness.fake.requests.contains { if case .sendText = $0 { true } else { false } })
+        await model.setPushToTalk(false)
+    }
+
+    @Test func theButtonStaysWithTheChatPushToTalkSendsToWhenAnotherIsShown() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        #expect(model.currentChat?.id == ChatID(1))
+        await model.setPushToTalk(true)
+        // As when a notification for the other bot opens its chat while the sheet is still up.
+        model.selectedChatID = ChatID(2)
+
+        #expect(model.pushToTalkLatestReply?.id == MessageID(11))
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 11, emoji: "👍"))
+        await model.setPushToTalk(false)
+    }
+
+    @Test func aNewMessageFromTheBotIsTheOneTheButtonIsFor() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        await model.setPushToTalk(true)
+        await model.toggleThumbsUpOnPushToTalkReply()
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
+
+        harness.fake.receive(textMessage(id: 12, chatID: 1, "Both jobs are done."))
+
+        // The button shows the new message, without Adam's 👍, and a tap puts one on it.
+        #expect(await eventually { model.pushToTalkLatestReply?.id == MessageID(12) })
+        #expect(model.pushToTalkLatestReply?.hasMyThumbsUp == false)
+        await model.toggleThumbsUpOnPushToTalkReply()
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 12, emoji: "👍"))
+        await model.setPushToTalk(false)
+    }
+
+    @Test func withNoMessageFromTheBotTheButtonDoesNothing() async throws {
+        let fake = FakeTDLib()
+        fake.addBotChat(id: 1, title: "Home", username: "home_bot")
+        fake.addHistory([textMessage(id: 10, chatID: 1, isOutgoing: true, "Are you there?")])
+        let harness = Harness(fake: fake)
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        await model.setPushToTalk(true)
+        #expect(model.pushToTalkLatestReply == nil)
+        let requestsBefore = harness.fake.requests.count
+
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(harness.fake.requests.count == requestsBefore)
+        await model.setPushToTalk(false)
+    }
+
+    // MARK: - The chime
+
+    /// Two bots with their chats loaded and the sound cues on, in hands-free voice mode once the
+    /// start cue has played. Between holds, push-to-talk has no engine running to play a cue on
+    /// (see `VoiceLoop.play(_:)`), so these tests hear the chime in hands-free voice mode, whose
+    /// engine runs throughout. There, the button's 👍 goes on the shown chat's latest message.
+    private func listeningWithSoundCues() async throws -> Harness {
+        let harness = Harness.withTwoBots(soundCues: true)
+        #expect(await harness.startAndLoadChats())
+        await harness.model.setVoiceMode(true)
+        #expect(await eventually { harness.bed.audio.playedFrames > 0 })
+        #expect(await cuesPlayOut(on: harness.bed))
+        return harness
+    }
+
+    @Test func addingAThumbsUpChimesAtOnceWithoutWaitingForTelegram() async throws {
+        let harness = try await listeningWithSoundCues()
+        let model = harness.model
+        let played = harness.bed.audio.playedFrames
+        harness.fake.hold(.addMessageReaction)
+
+        let toggle = Task { await model.toggleThumbsUpOnPushToTalkReply() }
+
+        #expect(await eventually { harness.fake.isWaiting(on: .addMessageReaction) })
+        #expect(await eventually { harness.bed.audio.playedFrames > played })
+        harness.fake.release(.addMessageReaction)
+        await toggle.value
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
+    }
+
+    @Test func removingAThumbsUpIsSilent() async throws {
+        let harness = try await listeningWithSoundCues()
+        let model = harness.model
+        await model.toggleThumbsUpOnPushToTalkReply()
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
+        #expect(await cuesPlayOut(on: harness.bed))
+        let played = harness.bed.audio.playedFrames
+
+        await model.toggleThumbsUpOnPushToTalkReply()
+
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == false })
+        // Handled: a chime, had one started, would have played out by now.
+        #expect(await cuesPlayOut(on: harness.bed))
+        #expect(harness.bed.audio.playedFrames == played)
+    }
+}

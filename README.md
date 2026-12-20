@@ -227,8 +227,9 @@ rm .build/suggester-real-model
 ```
 
 `VoiceLoop.playsSoundCues` is a `package` switch as well. The sound cues (taps
-when listening starts and stops, a chime for any reaction from the bot, and low
-taps when the bot starts typing) would add to `playedFrames`, so
+when listening starts and stops, a chime for any reaction from the bot or a 👍
+from the push-to-talk sheet, and low taps when the bot starts typing) would add
+to `playedFrames`, so
 `VoiceTestBed.makeLoop()` and `Harness` leave them off, and the tests of the
 cues pass `soundCues: true`. `VoiceLoop.hasPlayedWorkingCue` says whether the
 typing taps have played since the bot started typing. With
@@ -470,6 +471,8 @@ two always match, as App Store Connect requires.
 ## Push-to-talk
 
 In text mode, a long press on the mic button (or its Push to Talk accessibility action) opens a sheet. Hold anywhere below the top strip to talk. Close or swipe down to return to text mode.
+
+The 👍 button in the top strip, left of Close, toggles Adam's 👍 on the bot's latest message in the sheet's chat, as a double tap on that message does, without recording anything. Its thumb is an outline while that message has no 👍 from Adam and filled once it has one, so a new message from the bot shows an outline again. It is dimmed until the bot has written. Adding a 👍 plays the chime the bot's reactions play, as soon as the button is tapped; removing one is silent. A tap doesn't stop a reply, and works during a hold. Like the other reaction sounds, the chime needs the recording engine, so it is silent between holds (see below).
 
 While the sheet is open, an engine that only plays runs the whole time, so replies and sound cues start at once, also with the app in the background or the iPhone locked. The microphone is on only while the button is held. Between holds the audio session can't record: Siri and other apps have the microphone, no microphone indicator shows, and other apps' audio plays on untouched.
 
