@@ -211,7 +211,7 @@ import Testing
             let longest: Duration = switch cue {
             case .listeningStarted, .listeningStopped: .milliseconds(300)
             case .agentWorking, .pushToTalkThumbsUp: .milliseconds(350)
-            case .reaction: .milliseconds(450)
+            case .reaction, .pushToTalkThumbsUpRemoved: .milliseconds(450)
             }
             #expect(cue.duration < longest)
             // The loop waits this long for the stop cue to play.
@@ -238,6 +238,26 @@ import Testing
         #expect(tap.prefix(first) == bot.prefix(first))
         #expect(!tap.dropFirst(first).contains { abs($0) > 0.08 })
         #expect(bot.dropFirst(first).contains { abs($0) > 0.08 })
+    }
+
+    @Test func takingTheThumbsUpBackStrikesTheSameNoteThenFallsWhereTheBotChimeRises() {
+        let add = SoundCue.pushToTalkThumbsUp.samples(sampleRate: sampleRate)
+        let remove = SoundCue.pushToTalkThumbsUpRemoved.samples(sampleRate: sampleRate)
+        let bot = SoundCue.reaction.samples(sampleRate: sampleRate)
+        // The same strike as adding it, so the two are heard as a pair.
+        let first = Int(0.1 * sampleRate)
+        #expect(remove.prefix(first) == add.prefix(first))
+        // Then a second strike, as loud as the bot's, where adding only fades.
+        #expect(remove.dropFirst(first).contains { abs($0) > 0.08 })
+        // Once the first note has ended (300 ms), only the second rings: F5, a fifth below
+        // the first note, C6, where the bot's second note, G6, is a fifth above it.
+        let tail = Int(0.3 * sampleRate)..<Int(0.4 * sampleRate)
+        let falling = pitch(Array(remove[tail]))
+        let rising = pitch(Array(bot[tail]))
+        let struck = pitch(Array(add.prefix(first)))
+        #expect(abs(struck - 1046.5) < 15)
+        #expect(abs(falling - 698.46) < 15)
+        #expect(abs(rising - 1567.98) < 15)
     }
 
     @Test func theWorkingCueIsThreeTaps() {
@@ -384,8 +404,8 @@ import Testing
     }
 }
 
-/// Where a push-to-talk hold begins when no start cue plays, on the host clock, from when the
-/// button was touched.
+/// Where a push-to-talk hold begins when no start cue plays, and when its start cue sounds, on
+/// the host clock, from when the button was touched.
 @MainActor
 @Suite struct HoldStartTests {
     let now = AVAudioTime.hostTime(forSeconds: 1_000)
@@ -402,6 +422,25 @@ import Testing
     @Test func withoutATouchTimeOrWithOneStillToComeTheHoldBeginsNow() {
         #expect(VoiceLoop.holdStart(pressedAt: nil, now: now) == now)
         #expect(VoiceLoop.holdStart(pressedAt: now + seconds(0.01), now: now) == now)
+    }
+
+    @Test func theStartCueSoundsTheSetDelayAfterTheTouchHoweverLongThePressTookToGetThere() {
+        let delay = VoiceLoop.pressCueDelay / .seconds(1)
+        // Scheduled 120 ms after the touch: it waits out the rest.
+        let leadIn = VoiceLoop.startCueLeadIn(pressedAt: now - seconds(0.12), now: now, engineRestarted: false)
+        #expect(abs(leadIn - (delay - 0.12)) < 0.000_001)
+        // Scheduled at the touch, or for a touch time still to come: the whole delay.
+        #expect(abs(VoiceLoop.startCueLeadIn(pressedAt: now, now: now, engineRestarted: false) - delay) < 0.000_001)
+        #expect(abs(VoiceLoop.startCueLeadIn(pressedAt: now + seconds(0.01), now: now, engineRestarted: false) - delay) < 0.000_001)
+        // Once the delay has gone by, as when the session change was slow: at once.
+        #expect(VoiceLoop.startCueLeadIn(pressedAt: now - seconds(delay + 0.2), now: now, engineRestarted: false) == 0)
+    }
+
+    @Test func onAnOutputEngineJustRestartedTheStartCueWaitsForItsOutputToo() {
+        let settle = VoiceLoop.startCueDelay / .seconds(1)
+        // However long since the touch, a new engine's output takes this long to be heard.
+        #expect(VoiceLoop.startCueLeadIn(pressedAt: now, now: now, engineRestarted: true) == max(settle, VoiceLoop.pressCueDelay / .seconds(1)))
+        #expect(VoiceLoop.startCueLeadIn(pressedAt: now - seconds(2), now: now, engineRestarted: true) == settle)
     }
 
     @Test func aTouchsTimestampIsOnTheHostClock() {

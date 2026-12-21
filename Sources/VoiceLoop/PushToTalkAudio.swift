@@ -247,7 +247,7 @@ final class PushToTalkAudio {
     func play(_ cue: SoundCue, leadIn: Double = 0, onPlayed: @escaping @Sendable () -> Void) {
         // Making the buffers only fails for a format the engine doesn't use.
         guard let buffer = cue.buffer(in: speech.format) else { return }
-        let player = cue == .pushToTalkThumbsUp ? thumbsUpPlayer : cuePlayer
+        let player = cue.isTapFeedback ? thumbsUpPlayer : cuePlayer
         let leadInFrames = AVAudioFrameCount(leadIn * speech.format.sampleRate)
         if let silence = silentBuffer(frames: leadInFrames, in: speech.format) {
             player.scheduleBuffer(silence)

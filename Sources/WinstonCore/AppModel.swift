@@ -117,6 +117,8 @@ public final class AppModel {
     public private(set) var addedThumbsUp: AddedThumbsUp?
     /// The message Adam is adding a 👍 to from this app, until TDLib's update shows it there.
     @ObservationIgnored private var thumbsUpBeingAdded: (chat: ChatID, message: MessageID)?
+    /// The message Adam is taking his 👍 off from this app, until TDLib's update shows it gone.
+    @ObservationIgnored private var thumbsUpBeingRemoved: (chat: ChatID, message: MessageID)?
     public private(set) var downloadedFiles: [Int32: URL] = [:]
     public private(set) var downloadingFiles: Set<Int32> = []
     /// True while a picked photo or file, or dropped files, are being prepared and handed to TDLib.
@@ -854,6 +856,7 @@ public final class AppModel {
         typingChats = []
         addedThumbsUp = nil
         thumbsUpBeingAdded = nil
+        thumbsUpBeingRemoved = nil
         downloadedFiles = [:]
         // Their outcomes won't come to this session. After a logout their files are gone already;
         // closing as the app quits, TDLib keeps its pending messages to send on the next launch,
@@ -1269,6 +1272,9 @@ public final class AppModel {
                 if chat == currentChat?.id {
                     addedThumbsUp = AddedThumbsUp(messageID: id, number: (addedThumbsUp?.number ?? 0) + 1)
                 }
+            }
+            if !showsMyThumbsUp, let removing = thumbsUpBeingRemoved, removing == (chat, id) {
+                thumbsUpBeingRemoved = nil
             }
         case .typing(let chat, let isTyping):
             guard isBotChat(chat) else { return }
@@ -1814,7 +1820,9 @@ public final class AppModel {
     public func toggleThumbsUp(on message: ChatMessage) async {
         guard let link else { return }
         // Noted before the request: TDLib's update can arrive before toggleReaction returns.
-        if !message.hasMyThumbsUp {
+        if message.hasMyThumbsUp {
+            thumbsUpBeingRemoved = (message.chatID, message.id)
+        } else {
             thumbsUpBeingAdded = (message.chatID, message.id)
         }
         do {
@@ -1828,19 +1836,28 @@ public final class AppModel {
             if let adding = thumbsUpBeingAdded, adding == (message.chatID, message.id) {
                 thumbsUpBeingAdded = nil
             }
+            if let removing = thumbsUpBeingRemoved, removing == (message.chatID, message.id) {
+                thumbsUpBeingRemoved = nil
+            }
         }
     }
 
     /// The push-to-talk sheet's 👍 button: adds Adam's 👍 to `pushToTalkLatestReply` with the
-    /// first note of the bot's chime, or removes it without a sound. The chime plays at once,
-    /// not when TDLib shows the 👍, so the tap is heard straight away. Like any cue, it doesn't
-    /// sound while the button is held (see `VoiceLoop.play(_:)`). Does nothing when the bot hasn't
+    /// first note of the bot's chime (`SoundCue.pushToTalkThumbsUp`), or removes it with that
+    /// note falling a fifth (`SoundCue.pushToTalkThumbsUpRemoved`). The sound plays at once,
+    /// not when TDLib shows the change, so the tap is heard straight away. Like any cue, it
+    /// doesn't sound while the button is held (see `VoiceLoop.play(_:)`). A tap while the last
+    /// one's change hasn't shown yet is ignored: it would sound again for the same change, and
+    /// Telegram, which may have made it already, would undo it. Does nothing when the bot hasn't
     /// written.
     public func toggleThumbsUpOnPushToTalkReply() async {
         guard link != nil, let reply = pushToTalkLatestReply else { return }
-        if !reply.hasMyThumbsUp {
-            // A second tap on the still-empty thumb would chime again for the same add.
-            if let adding = thumbsUpBeingAdded, adding == (reply.chatID, reply.id) { return }
+        let message = (reply.chatID, reply.id)
+        if reply.hasMyThumbsUp {
+            if let removing = thumbsUpBeingRemoved, removing == message { return }
+            voiceLoop.play(.pushToTalkThumbsUpRemoved)
+        } else {
+            if let adding = thumbsUpBeingAdded, adding == message { return }
             voiceLoop.play(.pushToTalkThumbsUp)
         }
         await toggleThumbsUp(on: reply)

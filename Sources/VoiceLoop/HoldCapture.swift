@@ -141,8 +141,12 @@ final class HoldCapture {
         delivered.time(timescale: fedAudio.time.timescale)
     }
 
+    /// When the microphone first ran, in host time: as `start()` returned. Nil before.
+    private(set) var startedAt: UInt64?
+
     func start() throws {
         try engine.start()
+        startedAt = TimelineClock.now()
     }
 
     /// Starts the engine again after it stopped itself because the audio hardware changed,

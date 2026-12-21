@@ -2327,6 +2327,11 @@ private func press(
     return (recognizer, try #require(recognizer.soundHeard))
 }
 
+/// A touch's timestamp (`UITouch.timestamp`), `seconds` ago: seconds on the host clock.
+private func uptime(secondsAgo seconds: TimeInterval) -> TimeInterval {
+    AVAudioTime.seconds(forHostTime: mach_absolute_time()) - seconds
+}
+
 /// When something happened, for a test that compares two moments by the clock.
 @MainActor
 private final class Moment {
@@ -2432,7 +2437,7 @@ struct PushToTalkTests {
         #expect(bed.startedRecognizer == nil)
     }
 
-    @Test func aPressBeforeItsRecognizerIsReadyPlaysTheStartCueOnlyOnceTheMicrophoneRuns() async throws {
+    @Test func aPressBeforeItsRecognizerIsReadyPlaysTheStartCueAnywayAndRecordsOnceTheMicrophoneRuns() async throws {
         let bed = VoiceTestBed()
         // The speech model is still installing: the recognizer made as the sheet opens isn't
         // ready when the button is pressed.
@@ -2446,24 +2451,66 @@ struct PushToTalkTests {
         bed.audio.isVoicePresent = true
 
         loop.beginTalking()
-        try await settle()
 
-        // Held, on a session that can record, but nothing has said "go": no cue has sounded,
-        // and there is no microphone yet.
+        // The cue doesn't wait for the recognizer or the microphone: it plays in full, on a
+        // session that can record, while there is no microphone yet.
+        #expect(await cuesPlayOut(on: bed))
+        let cue = soundingFrames(of: .listeningStarted)
+        #expect(abs(bed.audio.playedFrames - cue) <= cue / 10)
         #expect(loop.isTalking)
         #expect(bed.sessionState == .holding)
-        #expect(bed.audio.playedFrames == 0)
         #expect(microphoneEngines(on: bed).isEmpty)
+        // Nothing is recorded until the microphone runs.
         #expect(!loop.hasRunningPipeline)
 
         ready.isSet = true
 
-        // The microphone starts, then the cue plays, and what is said after it is recorded.
-        try #require(await eventually { loop.hasRunningPipeline && bed.startedRecognizer?.soundHeard != nil })
+        // The microphone starts, and the recording begins with it, before its recognizer has
+        // started: the cue has played already, and doesn't play again.
+        try #require(await eventually { bed.startedRecognizer != nil })
+        #expect(loop.hasRunningPipeline)
         #expect(microphoneEngines(on: bed).count == 1)
-        let cue = soundingFrames(of: .listeningStarted)
+        try #require(await eventually { bed.startedRecognizer?.soundHeard != nil })
         #expect(abs(bed.audio.playedFrames - cue) <= cue / 10)
         loop.endTalking()
+    }
+
+    @Test func aReleaseAfterTheStartCueButBeforeTheMicrophoneRunsRecordsNothing() async throws {
+        let bed = VoiceTestBed()
+        // The recognizer the press waits for, and so its microphone, isn't ready until the
+        // button has been let go.
+        let ready = ChangeFlag()
+        defer { ready.isSet = true }
+        bed.whenMakingRecognizer = {
+            _ = await eventually(timeout: .seconds(30)) { ready.isSet }
+        }
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let sent = UtteranceLog(loop)
+        bed.audio.isVoicePresent = true
+        loop.beginTalking()
+        #expect(await cuesPlayOut(on: bed))
+        let played = bed.audio.playedFrames
+
+        loop.endTalking()
+
+        // As for any release before its recording began: the stop cue, nothing recorded, and
+        // other apps get their audio back.
+        #expect(await cuesPlayOut(on: bed))
+        #expect(playedOneStopCue(on: bed, since: played))
+        #expect(await eventually { bed.sessionState == .idle })
+        ready.isSet = true
+        try await settle()
+        #expect(microphoneEngines(on: bed).isEmpty)
+        #expect(bed.startedRecognizer == nil)
+        #expect(sent.texts.isEmpty)
+        #expect(loop.canTalk)
+
+        // The next press records as usual.
+        let hold = try await press(loop, talkingOn: bed)
+        hold.recognizer.hear("Hello.", over: hold.held, isFinal: true)
+        loop.endTalking()
+        #expect(await eventually { sent.texts == ["Hello."] })
     }
 
     @Test func aHoldReleasedWhileItsRecognizerStartsIsStillHeard() async throws {
@@ -3783,8 +3830,12 @@ struct PushToTalkAudioTests {
         loop.beginTalking()
         try #require(await eventually { bed.startedRecognizer != nil })
         let recognizer = try #require(bed.startedRecognizer)
-        // One pass: half the cue has played, and the microphone has delivered a buffer.
-        bed.audio.render(passes: 1)
+        // Up to the pass the cue starts sounding in, `VoiceLoop.pressCueDelay` after the press:
+        // part of the cue has played, and the microphone has delivered buffers.
+        for _ in 0..<8 where bed.audio.playedFrames == 0 {
+            bed.audio.render(passes: 1)
+        }
+        try #require(bed.audio.playedFrames > 0)
         try #require(await eventually { recognizer.heardFrames > 0 })
         try await settle()
         let heardDuringTheCue = recognizer.heardFrames
@@ -3881,7 +3932,8 @@ struct PushToTalkAudioTests {
         bed.audio.isVoicePresent = true
         bed.audio.rendersAutomatically = false
 
-        loop.beginTalking()
+        // Touched long enough ago that the cue is due at once, so the passes line up with it.
+        loop.beginTalking(pressedAt: uptime(secondsAgo: 1))
         try #require(await eventually { bed.startedRecognizer != nil })
         let recognizer = try #require(bed.startedRecognizer)
         // The cue's first tap.
@@ -3929,6 +3981,72 @@ struct PushToTalkAudioTests {
         #expect(startCueSounds(in: bed.audio.output(of: engine), waitingFrom: pressedAt))
         let cue = soundingFrames(of: .listeningStarted)
         #expect(abs(bed.audio.playedFrames - cue) <= cue / 10)
+        loop.endTalking()
+    }
+
+    @Test func theStartCueSoundsThePressDelayAfterTheTouch() async throws {
+        let bed = VoiceTestBed()
+        bed.audio.recordsOutput = true
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let engine = try outputEngine(on: bed)
+        // Nothing renders between the touch and the cue being scheduled.
+        bed.audio.rendersAutomatically = false
+        let touchedAt = bed.audio.output(of: engine).count
+        let touched = mach_absolute_time()
+
+        loop.beginTalking(pressedAt: AVAudioTime.seconds(forHostTime: touched))
+        // The cue is scheduled in the step that changes the session.
+        try #require(await eventually { bed.sessionState == .holding })
+        let scheduled = mach_absolute_time()
+        bed.audio.rendersAutomatically = true
+        try #require(await eventually { loop.hasRunningPipeline })
+
+        // The delay after the touch, less what had gone by on the clock when it was scheduled.
+        // The offline engine renders far faster than the clock, so the wait on the output
+        // shows the silence the loop put ahead of the cue.
+        let output = bed.audio.output(of: engine)
+        let firstSound = try #require(output[touchedAt...].firstIndex { abs($0) >= 0.001 })
+        let wait = Double(firstSound - touchedAt) / 48_000
+        let delay = VoiceLoop.pressCueDelay / .seconds(1)
+        #expect(wait <= delay + 0.001)
+        #expect(wait >= delay - AVAudioTime.seconds(forHostTime: scheduled - touched) - 0.001)
+        #expect(risesInPitch(output, from: firstSound))
+        loop.endTalking()
+    }
+
+    @Test func aStartCueTheOutputEngineStopsUnderAsTheMicrophoneStartsPlaysAgainInFull() async throws {
+        let bed = VoiceTestBed()
+        bed.audio.recordsOutput = true
+        let loop = try await pushToTalkLoop(on: bed, soundCues: true)
+        defer { loop.stop() }
+        let engine = try outputEngine(on: bed)
+        bed.audio.isVoicePresent = true
+        bed.audio.voiceNeverPauses = true
+        // As the iPhone's output can when the microphone engine starts, while the cue waits
+        // on the player.
+        bed.whenRecognizerStarts = {
+            bed.whenRecognizerStarts = {}
+            engine.stop()
+            postConfigurationChange(for: engine)
+        }
+        bed.audio.rendersAutomatically = false
+
+        loop.beginTalking()
+
+        try #require(await eventually { engine.isRunning && bed.startedRecognizer != nil })
+        // Nothing of the cue had played: the engine stopped during its wait.
+        #expect(bed.audio.playedFrames == 0)
+        let restartedAt = bed.audio.output(of: engine).count
+        bed.audio.rendersAutomatically = true
+        try #require(await eventually { loop.hasRunningPipeline })
+
+        // Played again from the start once the engine runs, after its output's wait, once.
+        #expect(startCueSounds(in: bed.audio.output(of: engine), waitingFrom: restartedAt))
+        let cue = soundingFrames(of: .listeningStarted)
+        #expect(abs(bed.audio.playedFrames - cue) <= cue / 10)
+        // The recording begins after it.
+        try #require(await eventually { bed.startedRecognizer?.soundHeard != nil })
         loop.endTalking()
     }
 
