@@ -126,8 +126,8 @@ struct PushToTalkSheet: View {
             .disabled(!canTalk)
     }
 
-    /// Adds Adam's 👍 to the bot's latest message, with a chime, or takes it off: filled while it's
-    /// on. In the strip, so a tap never starts talking, and it works during a hold too.
+    /// Adds Adam's 👍 to the bot's latest message, or takes it off, each with its own chime: filled
+    /// while it's on. In the strip, so a tap never starts talking, and it works during a hold too.
     private var thumbsUpButton: some View {
         let reply = model.pushToTalkLatestReply
         let isOn = reply?.hasMyThumbsUp == true

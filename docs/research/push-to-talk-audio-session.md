@@ -107,21 +107,27 @@ is set up for isn't known then.
 | Holding to holding, at a press right after a hold, with Pause Other Audio changed | Activate holding with the new setting, in place | As for any press |
 | Sheet closes | Deactivate | Both stopped |
 
-**A press.** The session changes to holding and the recognizer made ahead is
-taken. If it isn't ready yet, as while the speech model installs, the press
-waits for it here. Then the microphone engine starts, behind the closed gate,
-and only then do the rising taps play on the output engine: they never say
-"go" before the microphone runs. The recognizer starts while they play and
-reads what the microphone has queued for it. When the taps' completion comes
-back, the gate opens 60 ms later. With sound cues off the gate opens at the
-touch. If the session change stopped the output engine, it is restarted and
-the taps wait 330 ms for its output, as the hands-free start cue does on a new
-engine.
+**A press.** The session changes to holding, and the rising taps are
+scheduled on the output engine at once, to sound 300 ms after the touch
+(`VoiceLoop.pressCueDelay`, Adam's choice on 2026-12-21). Then the recognizer
+made ahead is taken (if it isn't ready yet, as while the speech model
+installs, the press waits for it here, but the taps don't) and the microphone
+engine starts, behind the closed gate, while the taps are on their way and
+while they play. The recognizer starts after it and reads what the microphone
+has queued for it. When the taps' completion comes back, the gate opens 60 ms
+later, and the recording begins then or once the microphone runs, whichever is
+later. With sound cues off the gate opens at the touch. The taps wait for the
+session change alone: it can stop the output engine, and a sound playing then
+would be cut off. If it stopped the engine, the engine is restarted and the
+taps wait 330 ms for its output, as the hands-free start cue does on a new
+engine. If the output engine stops later, while the taps wait or play, they
+play again in full once it has restarted, after the same 330 ms.
 
-The microphone starts before the taps, so its start time is part of the wait
-from touch to taps (`microphoneMs` below). If that proves too long on the
-iPhone, the alternative is to schedule the taps first and start the microphone
-under them, at the risk of the taps ending before it runs.
+Before 2026-12-21 the taps waited for the microphone, so its start time was
+part of the wait from touch to taps. Now the microphone has 300 ms plus the
+taps' 170 ms and their 60 ms tail to be running before the recording is due
+to begin. If it takes longer, the taps end before it runs, and what is said
+until then is lost: `microphoneLateMs` below says by how much.
 
 **A release.** The gate closes at the release time. The microphone runs on
 until its tap has handed the analyzer the buffer that moment fell in (polled
@@ -222,7 +228,7 @@ None of these can be learned from the tests.
 
 | # | Do | Expect |
 |---|---|---|
-| 1 | Press and talk, on the speaker | Taps, then recording; how long from touch to taps (`microphoneMs` below), and to the end of the taps (`sincePressMs`) |
+| 1 | Press and talk, on the speaker | Taps 300 ms after the touch, then recording; whether the microphone was ready by the end of the taps (`microphoneLateMs` 0), and how long the session change took (`sessionMs`, under 300 ms for the taps to keep their time) |
 | 2 | Sheet open, not holding: "Hey Siri" and the side button | Siri answers; Winston's replies work again after her |
 | 3 | Sheet open, not holding, Music playing | Music at full volume and quality; no microphone indicator |
 | 4 | A reply arrives with Music, then with a podcast | Music turns down, the podcast pauses; both come back half a second after the reply |
@@ -280,13 +286,17 @@ left alone here.
   idle in place, after a hold with Pause Other Audio off, so it was
   deactivated instead. It follows a `session change failed` line.
 - `push-to-talk microphone started`: from the press reaching the loop,
-  `sessionMs` to the session being ready, `recognizerMs` to the recognizer
-  being in hand (the same, unless the press waited for it), and
-  `microphoneMs` to the microphone engine running. The taps start right
-  after.
-- `push-to-talk recording began`: `sincePressMs` from the touch to the gate
-  opening. With sound cues on this includes the taps (170 ms) and their 60 ms
-  tail.
+  `sessionMs` to the session being ready, when the taps are scheduled,
+  `startCueLeadInMs` the silence put ahead of them (what is left of 300 ms
+  since the touch, or 330 ms on a restarted engine), `recognizerMs` to the
+  recognizer being in hand (the same as `sessionMs`, unless the press waited
+  for it), and `microphoneMs` to the microphone engine running.
+- `push-to-talk recording began`: `sincePressMs` from the touch to the
+  recording beginning: the gate opening or the microphone running, whichever
+  was later. With sound cues on this includes the 300 ms before the taps, the
+  taps (170 ms) and their 60 ms tail. `microphoneLateMs` is how long after the
+  gate opened the microphone started running: above 0, what was said in that
+  time was lost.
 - `push-to-talk reply started`: `sessionMs` for the change to speaking.
   `push-to-talk reply played`: `firstAudioMs` from the reply starting to its
   first audio reaching the player.

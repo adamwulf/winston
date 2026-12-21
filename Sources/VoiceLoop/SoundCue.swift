@@ -11,12 +11,22 @@ public enum SoundCue: Sendable, CaseIterable {
     case reaction
     /// Adam tapped 👍 in push-to-talk. One strike, the first note of the bot's chime.
     case pushToTalkThumbsUp
+    /// Adam took his 👍 back in push-to-talk: the same strike, then a note a fifth below it,
+    /// as the bot's chime rises a fifth. Falling, as the stop taps fall where the start taps rise.
+    case pushToTalkThumbsUpRemoved
     /// The bot has started working on a reply: three low, quiet taps, like fingers on a desk.
     /// The loop plays it by itself, once each time `VoiceLoop.isAgentWorking` turns on.
     case agentWorking
 }
 
 extension SoundCue {
+    /// Whether the cue answers a tap of push-to-talk's 👍 button: it plays only in push-to-talk,
+    /// at once on a player of its own, even over another cue or a reply, and never again after
+    /// the engine restarts.
+    var isTapFeedback: Bool {
+        self == .pushToTalkThumbsUp || self == .pushToTalkThumbsUpRemoved
+    }
+
     /// How long the cue lasts.
     var duration: Duration {
         .seconds(notes.map { $0.start + $0.length }.max() ?? 0)
@@ -40,6 +50,7 @@ extension SoundCue {
         case .listeningStopped: Self.taps(rising: false)
         case .reaction: Self.chime
         case .pushToTalkThumbsUp: [Self.firstNote]
+        case .pushToTalkThumbsUpRemoved: Self.fallingChime
         case .agentWorking: Self.workingTaps
         }
     }
@@ -54,10 +65,14 @@ extension SoundCue {
 
     /// C6 then G6, each ringing out like a small bell: 410 ms in all.
     private static let firstNote = Note(start: 0, length: 0.3, frequency: 1046.5, level: reactionLevel, decay: 0.09, overtone: 0.25)
-    private static let chime = [
-        firstNote,
-        Note(start: 0.11, length: 0.3, frequency: 1567.98, level: reactionLevel, decay: 0.11, overtone: 0.25),
-    ]
+    private static let chime = [firstNote, secondNote(frequency: 1567.98)]
+    /// The chime turned upside down: C6 then F5, a fifth below where G6 is a fifth above.
+    private static let fallingChime = [firstNote, secondNote(frequency: 698.46)]
+
+    /// The chime's second note, struck 110 ms after the first, at `frequency`.
+    private static func secondNote(frequency: Double) -> Note {
+        Note(start: 0.11, length: 0.3, frequency: frequency, level: reactionLevel, decay: 0.11, overtone: 0.25)
+    }
 
     /// The level of each of the chime's notes: 0.15, its first level, lowered by 2.5 dB because
     /// Adam found it a little loud. About 0.112.

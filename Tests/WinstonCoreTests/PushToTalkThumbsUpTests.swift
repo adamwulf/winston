@@ -32,6 +32,29 @@ struct PushToTalkThumbsUpTargetTests {
         #expect(harness.fake.requests.last == .removeReaction(chatID: 1, messageID: 11, emoji: "👍"))
     }
 
+    @Test func anotherTapWhileRemovingDoesNotRepeatTheRemove() async throws {
+        let harness = Harness.withTwoBots()
+        #expect(await harness.startAndLoadChats())
+        let model = harness.model
+        await model.toggleThumbsUpOnPushToTalkReply()
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
+        harness.fake.hold(.removeMessageReaction)
+        let first = Task.immediate { await model.toggleThumbsUpOnPushToTalkReply() }
+        #expect(await eventually { harness.fake.isWaiting(on: .removeMessageReaction) })
+        let requests = harness.fake.requests
+        // Telegram may have taken it off already: a second toggle would put it back.
+        let second = Task.immediate { await model.toggleThumbsUpOnPushToTalkReply() }
+        harness.fake.release(.removeMessageReaction)
+        await first.value
+        await second.value
+
+        #expect(harness.fake.requests == requests)
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == false })
+        // Once it shows as gone, a tap adds it again.
+        await model.toggleThumbsUpOnPushToTalkReply()
+        #expect(harness.fake.requests.last == .addReaction(chatID: 1, messageID: 11, emoji: "👍"))
+    }
+
     @Test func adamsOwnMessageAfterTheBotsLeavesTheButtonOnTheBotsMessage() async throws {
         let harness = Harness.withTwoBots()
         #expect(await harness.startAndLoadChats())
@@ -82,7 +105,8 @@ struct PushToTalkThumbsUpTargetTests {
 }
 
 /// The 👍 button on the push-to-talk sheet: Adam's 👍 on the bot's latest message in the chat
-/// push-to-talk sends to, added with one note of the bot's chime and removed silently.
+/// push-to-talk sends to, added with one note of the bot's chime and removed with that note
+/// falling a fifth.
 /// Skipped where audio engines can't be built, as push-to-talk starts one as it is entered.
 @MainActor
 @Suite(.timeLimit(.minutes(1)), .enabled(if: VoiceTestBed.canBuildAudioEngines))
@@ -252,20 +276,39 @@ struct PushToTalkThumbsUpTests {
         await model.setPushToTalk(false)
     }
 
-    @Test func removingAThumbsUpIsSilent() async throws {
+    @Test func removingPlaysTheFallingChimeOnceAtTheTap() async throws {
         let harness = try await pushToTalkWithSoundCues()
         let model = harness.model
+        let audio = harness.bed.audio
         await model.toggleThumbsUpOnPushToTalkReply()
         #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == true })
         #expect(await cuesPlayOut(on: harness.bed))
-        let played = harness.bed.audio.playedFrames
+        audio.rendersAutomatically = false
+        audio.recordsOutput = true
+        let played = audio.playedFrames
+        harness.fake.hold(.removeMessageReaction)
 
-        await model.toggleThumbsUpOnPushToTalkReply()
+        let toggle = Task.immediate { await model.toggleThumbsUpOnPushToTalkReply() }
 
-        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == false })
-        // Handled: a chime, had one started, would have played out by now.
+        // Render before yielding to Telegram. The first 85 ms already include the loud strike,
+        // the same one adding it makes.
+        audio.render(passes: 1)
+        #expect(audio.output.contains { abs($0) > 0.08 })
+        audio.rendersAutomatically = true
+        #expect(await eventually { harness.fake.isWaiting(on: .removeMessageReaction) })
         #expect(await cuesPlayOut(on: harness.bed))
-        #expect(harness.bed.audio.playedFrames == played)
+        // After 100 ms, where adding it only fades, the lower note strikes.
+        #expect(audio.output.dropFirst(4800).contains { abs($0) > 0.08 })
+        let chime = SoundCue.pushToTalkThumbsUpRemoved.samples(sampleRate: 48_000).count { abs($0) >= 0.001 }
+        #expect(abs(audio.playedFrames - played - chime) <= chime / 10)
+
+        // Nothing more when Telegram shows it gone.
+        let afterTap = audio.playedFrames
+        harness.fake.release(.removeMessageReaction)
+        await toggle.value
+        #expect(await eventually { model.pushToTalkLatestReply?.hasMyThumbsUp == false })
+        #expect(await cuesPlayOut(on: harness.bed))
+        #expect(audio.playedFrames == afterTap)
         await model.setPushToTalk(false)
     }
 }
