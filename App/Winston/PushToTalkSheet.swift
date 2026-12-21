@@ -43,6 +43,8 @@ struct PushToTalkSheet: View {
                     .fixedSize()
                 }
                 thumbsUpButton
+                    .padding(.top, 16)
+                    .padding(.trailing, 8)
             }
             .padding()
             .frame(minHeight: Self.pullDownStripHeight, alignment: .top)
@@ -167,7 +169,7 @@ private struct RingButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .labelStyle(.iconOnly)
-            .font(.system(size: 22))
+            .font(.system(size: 26))
             .foregroundStyle(.tint)
             .frame(width: 50, height: 50)
             .overlay {
