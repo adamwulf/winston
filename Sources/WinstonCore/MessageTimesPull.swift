@@ -34,13 +34,11 @@ public final class MessageTimesPull {
     /// Whether the times show: from the start of a pull until the bubbles are back.
     public private(set) var showsTimes = false
 
-    /// The width of each time showing, by message. A pull's times show once it begins and are
-    /// measured as they lay out; until then the bubbles only stretch, and each measurement slides
-    /// them again for where the drag is.
+    /// The width of each time showing, by message. Before the first measurement the bubbles
+    /// only stretch. A wider time adds room for the rest of the drag.
     @ObservationIgnored private var timeWidths: [MessageID: CGFloat] = [:]
     /// Keep the drag curve through the spring, even if the widest row scrolls away.
     @ObservationIgnored private var reveal: CGFloat = 0
-    @ObservationIgnored private var caughtSpring = false
     /// The drag position that corresponds to zero slide. Nil between pulls.
     @ObservationIgnored private var start: CGFloat?
     /// How far the drag has gone, including any pull picked up during the return.
@@ -120,7 +118,6 @@ public final class MessageTimesPull {
     /// A pull began, with the drag `position` points toward the leading edge. The times show, and
     /// the bubbles follow the drag from here.
     public func begin(at position: CGFloat) {
-        caughtSpring = slide > 0
         reveal = max(reveal, measuredReveal)
         resume(at: position)
         if !showsTimes { showsTimes = true }
@@ -137,7 +134,8 @@ public final class MessageTimesPull {
     public func move(to position: CGFloat) {
         guard let start else { return }
         pulled = position - start
-        updateSlide()
+        let slide = Self.slide(forPull: pulled, fullyRevealed: reveal)
+        if slide != self.slide { self.slide = slide }
     }
 
     /// Keep the last position until the spring moves it, even if a time changes width.
@@ -163,8 +161,7 @@ public final class MessageTimesPull {
         return true
     }
 
-    /// The bubbles are back after the release numbered `release`. The times hide, unless another
-    /// pull began since.
+    /// Hide the times when the bubbles are back, unless another pull began since.
     public func settled(after release: Release) {
         guard release.number == releases, start == nil, showsTimes else { return }
         slide = 0
@@ -189,20 +186,13 @@ public final class MessageTimesPull {
     private func widthsChanged() {
         guard let start else { return }
         let width = measuredReveal
-        if caughtSpring {
-            // Keep the curve we caught as rows scroll away. A wider time needs more range,
-            // but its arrival shouldn't move the bubbles under a stationary finger.
-            guard width > reveal else { return }
+        // Once moving, keep the range as rows scroll away. Give wider times more room
+        // without moving the bubbles under a stationary finger.
+        if pulled <= 0 {
             reveal = width
-            if pulled > 0 { resume(at: start + pulled) }
-        } else {
+        } else if width > reveal {
             reveal = width
-            updateSlide()
+            resume(at: start + pulled)
         }
-    }
-
-    private func updateSlide() {
-        let slide = Self.slide(forPull: pulled, fullyRevealed: reveal)
-        if slide != self.slide { self.slide = slide }
     }
 }

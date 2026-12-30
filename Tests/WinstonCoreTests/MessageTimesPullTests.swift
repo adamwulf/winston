@@ -107,6 +107,8 @@ struct MessageTimesPullTests {
     func anInwardFlickNeverCrossesRestAndReduceMotionAlsoIgnoresOutwardMomentum(reduceMotion: Bool) {
         let pull = MessageTimesPull()
         pull.begin(at: 0)
+        // With a measured time the drag still moves fast enough to overshoot without the limit.
+        pull.timeMeasured(MessageID(1), width: 50)
         pull.move(to: 80)
         let release = pull.release(panVelocity: reduceMotion ? 3000 : -3000, reduceMotion: reduceMotion)
         var previous = pull.slide
@@ -148,13 +150,26 @@ struct MessageTimesPullTests {
         let wide = MessageTimesPull.fullyRevealed(widestTime: 90)
         #expect(pull.slide == MessageTimesPull.slide(forPull: 500, fullyRevealed: wide))
         #expect(pull.slide > wide && pull.slide < wide + MessageTimesPull.maxStretch)
-        // The wide one's row scrolls away mid-pull: the narrower one sets it now.
+    }
+
+    @Test func scrollingAcrossDatesKeepsTheBubblesUnderAStationaryFinger() {
+        let pull = MessageTimesPull()
+        pull.begin(at: 10)
+        pull.timeMeasured(MessageID(1), width: 80)
+        pull.move(to: 106)
+        let distance = pull.slide
+        pull.timeMeasured(MessageID(2), width: 150)
+        #expect(pull.slide == distance)
+        pull.move(to: 106)
+        #expect(abs(pull.slide - distance) < 0.001)
         pull.timeHidden(MessageID(2))
-        let narrow = MessageTimesPull.fullyRevealed(widestTime: 40)
-        #expect(pull.slide == MessageTimesPull.slide(forPull: 500, fullyRevealed: narrow))
-        // A time that grows, as when its text changes, counts at its new width.
-        pull.timeMeasured(MessageID(1), width: 70)
-        #expect(pull.slide == MessageTimesPull.slide(forPull: 500, fullyRevealed: MessageTimesPull.fullyRevealed(widestTime: 70)))
+        #expect(abs(pull.slide - distance) < 0.001)
+        pull.move(to: 107)
+        #expect(pull.slide > distance && pull.slide < distance + 1)
+        // If the longer time comes back, the rest of the drag can reveal it.
+        pull.timeMeasured(MessageID(2), width: 150)
+        pull.move(to: 320)
+        #expect(pull.slide > MessageTimesPull.fullyRevealed(widestTime: 150))
     }
 
     @Test func aDragBackPastWhereItBeganLeavesTheBubblesInPlace() {
@@ -181,20 +196,24 @@ struct MessageTimesPullTests {
         // the last pull's sets how far the bubbles go.
         pull.begin(at: 0)
         pull.move(to: 60)
-        #expect(pull.slide == MessageTimesPull.slide(forPull: 60, fullyRevealed: 0))
+        let distance = MessageTimesPull.slide(forPull: 60, fullyRevealed: 0)
+        #expect(pull.slide == distance)
         pull.timeMeasured(MessageID(3), width: 50)
-        #expect(pull.slide == MessageTimesPull.slide(forPull: 60, fullyRevealed: 66))
+        #expect(pull.slide == distance)
+        pull.move(to: 140)
+        #expect(pull.slide > MessageTimesPull.fullyRevealed(widestTime: 50))
     }
 
-    @Test func whenTheLastTimeShowingGoesAwayMidPullTheBubblesOnlyStretch() {
+    @Test func losingTheLastTimeMidPullKeepsTheBubblesInPlace() {
         let pull = MessageTimesPull()
         pull.begin(at: 0)
         pull.timeMeasured(MessageID(1), width: 90)
         pull.move(to: 80)
-        #expect(pull.slide == MessageTimesPull.slide(forPull: 80, fullyRevealed: 106))
+        let distance = MessageTimesPull.slide(forPull: 80, fullyRevealed: 106)
+        #expect(pull.slide == distance)
         // Its row scrolls away, leaving only messages without a time.
         pull.timeHidden(MessageID(1))
-        #expect(pull.slide == MessageTimesPull.slide(forPull: 80, fullyRevealed: 0))
+        #expect(pull.slide == distance)
     }
 
     @Test func aPullDuringTheSpringBackKeepsTheTimesShowing() {
