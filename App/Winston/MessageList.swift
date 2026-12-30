@@ -572,11 +572,10 @@ private struct PullGesture: UIGestureRecognizerRepresentable {
         case .changed:
             pull.move(to: position)
         case .ended, .cancelled, .failed:
-            let dx = recognizer.state == .ended && !reduceMotion ? recognizer.velocity(in: recognizer.view).x : 0
+            let dx = recognizer.state == .ended ? recognizer.velocity(in: recognizer.view).x : 0
             let velocity = MessageTimesPull.towardLeading(dx, rightToLeft: rightToLeft)
-            let spring = Spring(response: 0.36, dampingRatio: reduceMotion ? 1 : 0.86)
-            let speed = pull.releaseVelocity(panVelocity: velocity, response: spring.response)
-            context.coordinator.springBack(pull, in: recognizer.view, spring: spring, velocity: speed)
+            let release = pull.release(panVelocity: velocity, reduceMotion: reduceMotion)
+            context.coordinator.springBack(pull, in: recognizer.view, after: release)
         default:
             break
         }
@@ -593,23 +592,16 @@ private struct PullGesture: UIGestureRecognizerRepresentable {
 
         // Keep the list and day headers on one spring, with the displayed position available
         // immediately if the user catches it with another pan.
-        func springBack(_ pull: MessageTimesPull, in view: UIView?, spring: Spring, velocity: CGFloat) {
-            let release = pull.release()
-            let distance = pull.slide
-            guard distance != 0, let view else {
+        func springBack(_ pull: MessageTimesPull, in view: UIView?, after release: MessageTimesPull.Release) {
+            guard pull.slide != 0, let view else {
                 pull.settled(after: release)
                 return
             }
             let start = UIUpdateInfo.current(for: view)?.modelTime ?? CACurrentMediaTime()
             let link = UIUpdateLink(view: view) { [weak self] link, info in
-                let elapsed = info.modelTime - start
-                if elapsed >= spring.settlingDuration {
+                if !pull.springBack(elapsed: info.modelTime - start, after: release) {
                     link.isEnabled = false
                     self?.springLink = nil
-                    pull.settled(after: release)
-                } else {
-                    let delta = spring.value(target: -distance, initialVelocity: velocity, time: elapsed)
-                    pull.springBack(to: distance + delta, after: release)
                 }
             }
             springLink = link

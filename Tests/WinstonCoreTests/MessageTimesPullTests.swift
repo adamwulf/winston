@@ -78,27 +78,45 @@ struct MessageTimesPullTests {
 
     @Test(arguments: [20.0, 66.0, 140.0])
     func theSpringTakesTheSpeedOfTheBubblesInEitherDirection(distance: CGFloat) {
-        let pull = MessageTimesPull()
-        pull.begin(at: 0)
-        pull.timeMeasured(MessageID(1), width: 50)
-        pull.move(to: distance)
         let before = MessageTimesPull.slide(forPull: distance - 0.01, fullyRevealed: 66)
         let after = MessageTimesPull.slide(forPull: distance + 0.01, fullyRevealed: 66)
         for speed: CGFloat in [-200, 0, 200] {
+            let pull = MessageTimesPull()
+            pull.begin(at: 0)
+            pull.timeMeasured(MessageID(1), width: 50)
+            pull.move(to: distance)
+            let release = pull.release(panVelocity: speed)
+            #expect(release.slide(at: 0) == pull.slide)
             let expected = speed * (after - before) / 0.02
-            #expect(abs(pull.releaseVelocity(panVelocity: speed, response: 0.36) - expected) < 0.001)
+            let delta = 0.000001
+            let initialSpeed = (release.slide(at: delta) - pull.slide) / delta
+            #expect(abs(initialSpeed - expected) < 0.05)
         }
     }
 
     @Test func aFastFlickNearRestDoesNotLaunchTheListAcrossTheScreen() {
         let pull = MessageTimesPull()
         pull.begin(at: 0)
-        #expect(pull.releaseVelocity(panVelocity: 2000, response: 0.36) == 0)
         pull.move(to: 2)
-        let inward = pull.releaseVelocity(panVelocity: -2000, response: 0.36)
-        let outward = pull.releaseVelocity(panVelocity: 2000, response: 0.36)
-        #expect(inward < 0 && inward > -40)
-        #expect(outward > 0 && outward < 40)
+        let release = pull.release(panVelocity: 2000)
+        #expect(release.slide(at: 0.02) > pull.slide)
+        #expect(release.slide(at: 0.02) < 3)
+    }
+
+    @Test(arguments: [false, true])
+    func anInwardFlickNeverCrossesRestAndReduceMotionAlsoIgnoresOutwardMomentum(reduceMotion: Bool) {
+        let pull = MessageTimesPull()
+        pull.begin(at: 0)
+        pull.move(to: 80)
+        let release = pull.release(panVelocity: reduceMotion ? 3000 : -3000, reduceMotion: reduceMotion)
+        var previous = pull.slide
+        for frame in 1...90 {
+            let elapsed = Double(frame) / 120
+            let position = release.slide(at: elapsed)
+            #expect(position >= 0 && position <= previous)
+            previous = position
+        }
+        #expect(previous < 0.05)
     }
 
     // MARK: - A pull
@@ -115,9 +133,9 @@ struct MessageTimesPullTests {
         #expect(pull.slide == distance)
         let release = pull.release()
         #expect(pull.slide == distance && pull.showsTimes)
-        pull.springBack(to: 12, after: release)
-        #expect(pull.slide == 12 && pull.showsTimes)
-        pull.settled(after: release)
+        #expect(pull.springBack(elapsed: 0.1, after: release))
+        #expect(pull.slide > 0 && pull.slide < distance && pull.showsTimes)
+        #expect(!pull.springBack(elapsed: 0.8, after: release))
         #expect(!pull.showsTimes && pull.slide == 0)
     }
 
@@ -186,13 +204,14 @@ struct MessageTimesPullTests {
         pull.move(to: 40)
         let first = pull.release()
         // Catch the spring in flight, then continue from the position on screen.
-        pull.springBack(to: 15, after: first)
+        #expect(pull.springBack(elapsed: 0.1, after: first))
+        let caught = pull.slide
         pull.begin(at: 10)
-        #expect(abs(pull.slide - 15) < 0.001)
+        #expect(pull.slide == caught)
         pull.move(to: 30)
         let resumed = pull.slide
-        #expect(resumed > 15 && resumed < 35)
-        pull.springBack(to: 4, after: first)
+        #expect(resumed > caught && resumed < caught + 20)
+        #expect(!pull.springBack(elapsed: 0.2, after: first))
         pull.settled(after: first)
         #expect(pull.showsTimes && pull.slide == resumed)
         let second = pull.release()
@@ -223,10 +242,18 @@ struct MessageTimesPullTests {
         pull.move(to: 200)
         let release = pull.release()
         pull.timeHidden(MessageID(1))
-        pull.springBack(to: 100, after: release)
+        #expect(pull.springBack(elapsed: 0.04, after: release))
+        let caught = pull.slide
+        #expect(caught > MessageTimesPull.maxStretch)
         pull.begin(at: 10)
-        #expect(abs(pull.slide - 100) < 0.001)
+        #expect(pull.slide == caught)
+        pull.timeMeasured(MessageID(2), width: 40)
+        #expect(pull.slide == caught)
+        pull.timeHidden(MessageID(2))
+        #expect(pull.slide == caught)
+        pull.timeMeasured(MessageID(3), width: 120)
+        #expect(pull.slide == caught)
         pull.move(to: 11)
-        #expect(pull.slide > 100 && pull.slide < 101)
+        #expect(pull.slide > caught && pull.slide < caught + 1)
     }
 }
