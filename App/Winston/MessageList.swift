@@ -567,18 +567,15 @@ private struct PullGesture: UIGestureRecognizerRepresentable {
         let position = MessageTimesPull.towardLeading(recognizer.translation(in: recognizer.view).x, rightToLeft: rightToLeft)
         switch recognizer.state {
         case .began:
+            context.coordinator.stopSpring()
             pull.begin(at: position)
         case .changed:
             pull.move(to: position)
         case .ended, .cancelled, .failed:
-            var release = 0
-            // Once the spring has wholly stopped, so the times don't go while the bubbles still move.
-            let spring = Animation.spring(duration: 0.35, bounce: MessageTimesPull.releaseBounce(reduceMotion: reduceMotion))
-            withAnimation(spring, completionCriteria: .removed) {
-                release = pull.release()
-            } completion: {
-                pull.settled(after: release)
-            }
+            let dx = recognizer.state == .ended ? recognizer.velocity(in: recognizer.view).x : 0
+            let velocity = MessageTimesPull.towardLeading(dx, rightToLeft: rightToLeft)
+            let release = pull.release(panVelocity: velocity, reduceMotion: reduceMotion)
+            context.coordinator.springBack(pull, in: recognizer.view, after: release)
         default:
             break
         }
@@ -586,6 +583,31 @@ private struct PullGesture: UIGestureRecognizerRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var rightToLeft = false
+        private var springLink: UIUpdateLink?
+
+        func stopSpring() {
+            springLink?.isEnabled = false
+            springLink = nil
+        }
+
+        // Keep the list and day headers on one spring, with the displayed position available
+        // immediately if the user catches it with another pan.
+        func springBack(_ pull: MessageTimesPull, in view: UIView?, after release: MessageTimesPull.Release) {
+            guard pull.slide != 0, let view else {
+                pull.settled(after: release)
+                return
+            }
+            let start = UIUpdateInfo.current(for: view)?.modelTime ?? CACurrentMediaTime()
+            let link = UIUpdateLink(view: view) { [weak self] link, info in
+                if !pull.springBack(elapsed: info.modelTime - start, after: release) {
+                    link.isEnabled = false
+                    self?.springLink = nil
+                }
+            }
+            springLink = link
+            link.requiresContinuousUpdates = true
+            link.isEnabled = true
+        }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let window = touch.window else { return false }

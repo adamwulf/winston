@@ -6,10 +6,9 @@ import TelegramLink
 /// leading edge slides all the bubbles over together, showing each message's time in a column
 /// along the trailing edge, and letting go slides them back and hides the times again.
 ///
-/// The bubbles follow the drag until the widest time showing has room, then stretch: they go on a
-/// little further, less and less the further the drag goes. The view tells this where the drag is
-/// (`begin(at:)`, `move(to:)`) and how wide each time is, animates `slide` back to 0 on
-/// `release()`, and calls `settled(after:)` once the bubbles are back, which hides the times.
+/// Each point of drag moves the bubbles a little less. On release the view feeds the spring's
+/// position back into `slide` so another pull can pick it up in flight. Once the bubbles are back,
+/// `settled(after:)` hides the times.
 ///
 /// Only `slide` and `showsTimes` are observed, so a drag redraws only what reads them: the one
 /// view that slides the bubbles, the days' headers that slide back to hold still, and the times'
@@ -35,13 +34,15 @@ public final class MessageTimesPull {
     /// Whether the times show: from the start of a pull until the bubbles are back.
     public private(set) var showsTimes = false
 
-    /// The width of each time showing, by message. A pull's times show once it begins and are
-    /// measured as they lay out; until then the bubbles only stretch, and each measurement slides
-    /// them again for where the drag is.
+    /// The width of each time showing, by message. Before the first measurement the bubbles
+    /// only stretch. A wider time adds room for the rest of the drag.
     @ObservationIgnored private var timeWidths: [MessageID: CGFloat] = [:]
-    /// Where the drag was, toward the leading edge, when the pull began. Nil between pulls.
+    /// Keep the path already traveled so dragging back retraces it when wider times appear.
+    @ObservationIgnored private var initialCurve = Curve(reveal: 0)
+    @ObservationIgnored private var extensions: [Curve] = []
+    /// The drag position that corresponds to zero slide. Nil between pulls.
     @ObservationIgnored private var start: CGFloat?
-    /// How far the drag has gone toward the leading edge since the pull began.
+    /// How far the drag has gone, including any pull picked up during the return.
     @ObservationIgnored private var pulled: CGFloat = 0
     /// How many pulls have been let go, so the end of a spring back that a newer pull came after
     /// doesn't hide that pull's times.
@@ -77,21 +78,61 @@ public final class MessageTimesPull {
         width > 0 ? width + spacing : 0
     }
 
-    /// How far the bubbles slide for a drag `pull` points toward the leading edge, when sliding
-    /// them `fullyRevealed` shows the widest time whole: as far as the drag until then, and past it
-    /// a stretch like a scroll view's rubber band, which never goes `maxStretch` further. A drag
-    /// back past where it started leaves them where they were.
+    /// Start at finger speed, then smoothly approach the widest time plus the stretch allowance.
+    /// There's no change of slope when the time comes fully into view.
     nonisolated public static func slide(forPull pull: CGFloat, fullyRevealed: CGFloat) -> CGFloat {
-        guard pull > 0 else { return 0 }
-        guard pull > fullyRevealed else { return pull }
-        let over = pull - fullyRevealed
-        // UIScrollView's rubber band: starts at a little over half the drag's speed, then slows.
-        return fullyRevealed + (1 - 1 / (over * 0.55 / maxStretch + 1)) * maxStretch
+        Curve(reveal: fullyRevealed).sample(at: pull).slide
     }
 
-    /// How bouncy the spring back is: a little, or not at all with Reduce Motion on.
-    nonisolated public static func releaseBounce(reduceMotion: Bool) -> Double {
-        reduceMotion ? 0 : 0.2
+    /// Each extension uses the same curve, starting at the preceding curve's position and slope.
+    private struct Curve {
+        let reveal: CGFloat
+        var origin: CGFloat = 0
+        var offset: CGFloat = 0
+        var slope: CGFloat = 1
+
+        func sample(at pull: CGFloat) -> (slide: CGFloat, slope: CGFloat) {
+            let travel = max(0, pull - origin) * slope
+            let room = reveal + maxStretch - offset
+            let divisor = hypot(1, travel / room)
+            return (offset + travel / divisor, slope / (divisor * divisor * divisor))
+        }
+    }
+
+    private var reveal: CGFloat {
+        extensions.last?.reveal ?? initialCurve.reveal
+    }
+
+    private var drag: (slide: CGFloat, slope: CGFloat) {
+        let curve = extensions.last { $0.origin <= pulled } ?? initialCurve
+        return curve.sample(at: pulled)
+    }
+
+    private var measuredReveal: CGFloat {
+        Self.fullyRevealed(widestTime: timeWidths.values.max() ?? 0)
+    }
+
+    /// A critically damped spring. Sampling the exact solution from release time keeps its
+    /// motion independent of the display refresh rate, even if a frame is missed.
+    public struct Release {
+        fileprivate let number: Int
+        fileprivate let distance: CGFloat
+        fileprivate let velocity: CGFloat
+        fileprivate let angularFrequency: CGFloat
+
+        public func slide(at elapsed: TimeInterval) -> CGFloat {
+            let rate = velocity + angularFrequency * distance
+            return (distance + rate * elapsed) * exp(-angularFrequency * elapsed)
+        }
+    }
+
+    /// Bound the inward speed so the spring cannot cross zero, and the outward speed by
+    /// the room left to stretch.
+    private func releaseVelocity(panVelocity: CGFloat, angularFrequency: CGFloat) -> CGFloat {
+        guard pulled > 0 else { return 0 }
+        let velocity = panVelocity * drag.slope
+        let room = min(slide, reveal + Self.maxStretch - slide)
+        return min(max(velocity, -slide * angularFrequency), room * angularFrequency)
     }
 
     // MARK: - A pull
@@ -99,33 +140,52 @@ public final class MessageTimesPull {
     /// A pull began, with the drag `position` points toward the leading edge. The times show, and
     /// the bubbles follow the drag from here.
     public func begin(at position: CGFloat) {
-        start = position
-        pulled = 0
+        initialCurve = Curve(reveal: max(reveal, measuredReveal))
+        extensions.removeAll()
+        // Invert the curve to pick up a returning spring at its displayed position.
+        let fraction = slide / (reveal + Self.maxStretch)
+        pulled = slide / sqrt(1 - fraction * fraction)
+        start = position - pulled
         if !showsTimes { showsTimes = true }
-        updateSlide()
     }
 
     /// The drag moved on, to `position` points toward the leading edge.
     public func move(to position: CGFloat) {
         guard let start else { return }
         pulled = position - start
-        updateSlide()
+        let slide = drag.slide
+        if slide != self.slide { self.slide = slide }
     }
 
-    /// The pull was let go, or cancelled: `slide` goes back to 0, which the view animates. The
-    /// times show until `settled(after:)` gets the number this returns.
-    public func release() -> Int {
+    /// Keep the last position until the spring moves it, even if a time changes width.
+    public func release(panVelocity: CGFloat = 0, reduceMotion: Bool = false) -> Release {
+        // Reduce Motion returns more quickly, without carrying the flick forward.
+        let frequency = 2 * CGFloat.pi / (reduceMotion ? 0.22 : 0.32)
+        let velocity = reduceMotion ? 0 : releaseVelocity(panVelocity: panVelocity, angularFrequency: frequency)
         start = nil
         pulled = 0
         releases += 1
-        if slide != 0 { slide = 0 }
-        return releases
+        return Release(number: releases, distance: slide, velocity: velocity, angularFrequency: frequency)
     }
 
-    /// The bubbles are back after the release numbered `release`. The times hide, unless another
-    /// pull began since.
-    public func settled(after release: Int) {
-        guard release == releases, start == nil, showsTimes else { return }
+    /// Returns whether the display should request another frame.
+    public func springBack(elapsed: TimeInterval, after release: Release) -> Bool {
+        guard release.number == releases, start == nil, showsTimes else { return false }
+        let position = release.slide(at: elapsed)
+        guard position > 0.05 else {
+            settled(after: release)
+            return false
+        }
+        slide = position
+        return true
+    }
+
+    /// Hide the times when the bubbles are back, unless another pull began since.
+    public func settled(after release: Release) {
+        guard release.number == releases, start == nil, showsTimes else { return }
+        slide = 0
+        initialCurve = Curve(reveal: 0)
+        extensions.removeAll()
         showsTimes = false
     }
 
@@ -134,22 +194,27 @@ public final class MessageTimesPull {
     /// The time beside message `id` shows `width` points wide, or changed width.
     public func timeMeasured(_ id: MessageID, width: CGFloat) {
         timeWidths[id] = width
-        updateSlide()
+        widthsChanged()
     }
 
     /// The time beside message `id` went away: the times hid, or its row was unloaded.
     public func timeHidden(_ id: MessageID) {
         guard timeWidths.removeValue(forKey: id) != nil else { return }
-        updateSlide()
+        widthsChanged()
     }
 
-    /// During a pull, slides the bubbles as far as the drag, or the widest time showing, says.
-    /// Between pulls `slide` stays where `release()` put it, so a time measured or hidden during the
-    /// spring back doesn't cut it short.
-    private func updateSlide() {
+    private func widthsChanged() {
         guard start != nil else { return }
-        let widestTime = timeWidths.values.max() ?? 0
-        let slide = Self.slide(forPull: pulled, fullyRevealed: Self.fullyRevealed(widestTime: widestTime))
-        if slide != self.slide { self.slide = slide }
+        let width = measuredReveal
+        // Once moving, keep the range as rows scroll away. Give wider times more room
+        // without moving the bubbles under a stationary finger.
+        if pulled <= 0 {
+            initialCurve = Curve(reveal: width)
+            extensions.removeAll()
+        } else if width > reveal {
+            let slope = drag.slope
+            extensions.removeAll { $0.origin >= pulled }
+            extensions.append(Curve(reveal: width, origin: pulled, offset: slide, slope: slope))
+        }
     }
 }
