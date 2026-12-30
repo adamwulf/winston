@@ -156,6 +156,8 @@ struct MessageTimesPullTests {
         let pull = MessageTimesPull()
         pull.begin(at: 10)
         pull.timeMeasured(MessageID(1), width: 80)
+        pull.move(to: 105)
+        let before = pull.slide
         pull.move(to: 106)
         let distance = pull.slide
         pull.timeMeasured(MessageID(2), width: 150)
@@ -165,11 +167,40 @@ struct MessageTimesPullTests {
         pull.timeHidden(MessageID(2))
         #expect(abs(pull.slide - distance) < 0.001)
         pull.move(to: 107)
-        #expect(pull.slide > distance && pull.slide < distance + 1)
+        #expect(pull.slide > distance && pull.slide - distance < distance - before)
         // If the longer time comes back, the rest of the drag can reveal it.
         pull.timeMeasured(MessageID(2), width: 150)
         pull.move(to: 320)
         #expect(pull.slide > MessageTimesPull.fullyRevealed(widestTime: 150))
+        pull.move(to: 105)
+        #expect(pull.slide == before)
+        pull.move(to: 10)
+        #expect(pull.slide == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func aWiderTimePreservesDragAndReleaseSpeed(catchSpring: Bool) {
+        let pull = MessageTimesPull()
+        pull.begin(at: 0)
+        pull.timeMeasured(MessageID(1), width: 80)
+        if catchSpring {
+            pull.move(to: 120)
+            let first = pull.release()
+            #expect(pull.springBack(elapsed: 0.1, after: first))
+            pull.begin(at: 0)
+        }
+        pull.move(to: 95.99)
+        let before = pull.slide
+        pull.move(to: 96)
+        let distance = pull.slide
+        let slope = (distance - before) / 0.01
+        pull.timeMeasured(MessageID(2), width: 150)
+        pull.move(to: 96.01)
+        let nextSlope = (pull.slide - distance) / 0.01
+        #expect(abs(nextSlope - slope) < 0.001)
+        let release = pull.release(panVelocity: 500)
+        let speed = (release.slide(at: 0.000001) - pull.slide) / 0.000001
+        #expect(abs(speed - 500 * slope) < 0.1)
     }
 
     @Test func aDragBackPastWhereItBeganLeavesTheBubblesInPlace() {

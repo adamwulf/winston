@@ -37,8 +37,9 @@ public final class MessageTimesPull {
     /// The width of each time showing, by message. Before the first measurement the bubbles
     /// only stretch. A wider time adds room for the rest of the drag.
     @ObservationIgnored private var timeWidths: [MessageID: CGFloat] = [:]
-    /// Keep the drag curve through the spring, even if the widest row scrolls away.
-    @ObservationIgnored private var reveal: CGFloat = 0
+    /// Keep the path already traveled so dragging back retraces it when wider times appear.
+    @ObservationIgnored private var initialCurve = Curve(reveal: 0)
+    @ObservationIgnored private var extensions: [Curve] = []
     /// The drag position that corresponds to zero slide. Nil between pulls.
     @ObservationIgnored private var start: CGFloat?
     /// How far the drag has gone, including any pull picked up during the return.
@@ -80,9 +81,31 @@ public final class MessageTimesPull {
     /// Start at finger speed, then smoothly approach the widest time plus the stretch allowance.
     /// There's no change of slope when the time comes fully into view.
     nonisolated public static func slide(forPull pull: CGFloat, fullyRevealed: CGFloat) -> CGFloat {
-        guard pull > 0 else { return 0 }
-        let limit = fullyRevealed + maxStretch
-        return pull / hypot(1, pull / limit)
+        Curve(reveal: fullyRevealed).sample(at: pull).slide
+    }
+
+    /// Each extension uses the same curve, starting at the preceding curve's position and slope.
+    private struct Curve {
+        let reveal: CGFloat
+        var origin: CGFloat = 0
+        var offset: CGFloat = 0
+        var slope: CGFloat = 1
+
+        func sample(at pull: CGFloat) -> (slide: CGFloat, slope: CGFloat) {
+            let travel = max(0, pull - origin) * slope
+            let room = reveal + maxStretch - offset
+            let divisor = hypot(1, travel / room)
+            return (offset + travel / divisor, slope / (divisor * divisor * divisor))
+        }
+    }
+
+    private var reveal: CGFloat {
+        extensions.last?.reveal ?? initialCurve.reveal
+    }
+
+    private var drag: (slide: CGFloat, slope: CGFloat) {
+        let curve = extensions.last { $0.origin <= pulled } ?? initialCurve
+        return curve.sample(at: pulled)
     }
 
     private var measuredReveal: CGFloat {
@@ -103,12 +126,11 @@ public final class MessageTimesPull {
         }
     }
 
-    /// The slope of the drag curve is the cube of slide / pull. Bound the inward speed so
-    /// the spring cannot cross zero, and the outward speed by the room left to stretch.
+    /// Bound the inward speed so the spring cannot cross zero, and the outward speed by
+    /// the room left to stretch.
     private func releaseVelocity(panVelocity: CGFloat, angularFrequency: CGFloat) -> CGFloat {
         guard pulled > 0 else { return 0 }
-        let scale = slide / pulled
-        let velocity = panVelocity * scale * scale * scale
+        let velocity = panVelocity * drag.slope
         let room = min(slide, reveal + Self.maxStretch - slide)
         return min(max(velocity, -slide * angularFrequency), room * angularFrequency)
     }
@@ -118,23 +140,20 @@ public final class MessageTimesPull {
     /// A pull began, with the drag `position` points toward the leading edge. The times show, and
     /// the bubbles follow the drag from here.
     public func begin(at position: CGFloat) {
-        reveal = max(reveal, measuredReveal)
-        resume(at: position)
-        if !showsTimes { showsTimes = true }
-    }
-
-    /// Invert the drag curve so the current finger position corresponds to the displayed slide.
-    private func resume(at position: CGFloat) {
+        initialCurve = Curve(reveal: max(reveal, measuredReveal))
+        extensions.removeAll()
+        // Invert the curve to pick up a returning spring at its displayed position.
         let fraction = slide / (reveal + Self.maxStretch)
         pulled = slide / sqrt(1 - fraction * fraction)
         start = position - pulled
+        if !showsTimes { showsTimes = true }
     }
 
     /// The drag moved on, to `position` points toward the leading edge.
     public func move(to position: CGFloat) {
         guard let start else { return }
         pulled = position - start
-        let slide = Self.slide(forPull: pulled, fullyRevealed: reveal)
+        let slide = drag.slide
         if slide != self.slide { self.slide = slide }
     }
 
@@ -165,7 +184,8 @@ public final class MessageTimesPull {
     public func settled(after release: Release) {
         guard release.number == releases, start == nil, showsTimes else { return }
         slide = 0
-        reveal = 0
+        initialCurve = Curve(reveal: 0)
+        extensions.removeAll()
         showsTimes = false
     }
 
@@ -184,15 +204,17 @@ public final class MessageTimesPull {
     }
 
     private func widthsChanged() {
-        guard let start else { return }
+        guard start != nil else { return }
         let width = measuredReveal
         // Once moving, keep the range as rows scroll away. Give wider times more room
         // without moving the bubbles under a stationary finger.
         if pulled <= 0 {
-            reveal = width
+            initialCurve = Curve(reveal: width)
+            extensions.removeAll()
         } else if width > reveal {
-            reveal = width
-            resume(at: start + pulled)
+            let slope = drag.slope
+            extensions.removeAll { $0.origin >= pulled }
+            extensions.append(Curve(reveal: width, origin: pulled, offset: slide, slope: slope))
         }
     }
 }
