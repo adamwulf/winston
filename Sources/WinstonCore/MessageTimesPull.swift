@@ -6,10 +6,9 @@ import TelegramLink
 /// leading edge slides all the bubbles over together, showing each message's time in a column
 /// along the trailing edge, and letting go slides them back and hides the times again.
 ///
-/// The bubbles follow the drag until the widest time showing has room, then stretch: they go on a
-/// little further, less and less the further the drag goes. The view tells this where the drag is
-/// (`begin(at:)`, `move(to:)`) and how wide each time is, animates `slide` back to 0 on
-/// `release()`, and calls `settled(after:)` once the bubbles are back, which hides the times.
+/// Each point of drag moves the bubbles a little less. On release the view feeds the spring's
+/// position back into `slide` so another pull can pick it up in flight. Once the bubbles are back,
+/// `settled(after:)` hides the times.
 ///
 /// Only `slide` and `showsTimes` are observed, so a drag redraws only what reads them: the one
 /// view that slides the bubbles, the days' headers that slide back to hold still, and the times'
@@ -39,9 +38,11 @@ public final class MessageTimesPull {
     /// measured as they lay out; until then the bubbles only stretch, and each measurement slides
     /// them again for where the drag is.
     @ObservationIgnored private var timeWidths: [MessageID: CGFloat] = [:]
-    /// Where the drag was, toward the leading edge, when the pull began. Nil between pulls.
+    /// Keep the drag curve through the spring, even if the widest row scrolls away.
+    @ObservationIgnored private var reveal: CGFloat = 0
+    /// The drag position that corresponds to zero slide. Nil between pulls.
     @ObservationIgnored private var start: CGFloat?
-    /// How far the drag has gone toward the leading edge since the pull began.
+    /// How far the drag has gone, including any pull picked up during the return.
     @ObservationIgnored private var pulled: CGFloat = 0
     /// How many pulls have been let go, so the end of a spring back that a newer pull came after
     /// doesn't hide that pull's times.
@@ -77,21 +78,27 @@ public final class MessageTimesPull {
         width > 0 ? width + spacing : 0
     }
 
-    /// How far the bubbles slide for a drag `pull` points toward the leading edge, when sliding
-    /// them `fullyRevealed` shows the widest time whole: as far as the drag until then, and past it
-    /// a stretch like a scroll view's rubber band, which never goes `maxStretch` further. A drag
-    /// back past where it started leaves them where they were.
+    /// Start at finger speed, then smoothly approach the widest time plus the stretch allowance.
+    /// There's no change of slope when the time comes fully into view.
     nonisolated public static func slide(forPull pull: CGFloat, fullyRevealed: CGFloat) -> CGFloat {
         guard pull > 0 else { return 0 }
-        guard pull > fullyRevealed else { return pull }
-        let over = pull - fullyRevealed
-        // UIScrollView's rubber band: starts at a little over half the drag's speed, then slows.
-        return fullyRevealed + (1 - 1 / (over * 0.55 / maxStretch + 1)) * maxStretch
+        let limit = fullyRevealed + maxStretch
+        return pull / hypot(1, pull / limit)
     }
 
-    /// How bouncy the spring back is: a little, or not at all with Reduce Motion on.
-    nonisolated public static func releaseBounce(reduceMotion: Bool) -> Double {
-        reduceMotion ? 0 : 0.2
+    private var measuredReveal: CGFloat {
+        Self.fullyRevealed(widestTime: timeWidths.values.max() ?? 0)
+    }
+
+    /// The bubbles' velocity in points per second. The slope of the drag curve is the cube of
+    /// slide / pull. Limit fast flicks by the room left in their direction of travel.
+    public func releaseVelocity(panVelocity: CGFloat, response: Double) -> CGFloat {
+        guard pulled > 0 else { return 0 }
+        let scale = slide / pulled
+        let velocity = panVelocity * scale * scale * scale
+        let angularFrequency = 2 * CGFloat.pi / response
+        let room = min(slide, reveal + Self.maxStretch - slide)
+        return min(max(velocity, -slide * angularFrequency), room * angularFrequency)
     }
 
     // MARK: - A pull
@@ -99,8 +106,12 @@ public final class MessageTimesPull {
     /// A pull began, with the drag `position` points toward the leading edge. The times show, and
     /// the bubbles follow the drag from here.
     public func begin(at position: CGFloat) {
-        start = position
-        pulled = 0
+        // Invert the drag curve to resume from the current spring position. If a wider time
+        // appeared during the return, use its curve so it can still be revealed.
+        reveal = max(reveal, measuredReveal)
+        let fraction = slide / (reveal + Self.maxStretch)
+        pulled = fraction > 0 && fraction < 1 ? slide / sqrt(1 - fraction * fraction) : 0
+        start = position - pulled
         if !showsTimes { showsTimes = true }
         updateSlide()
     }
@@ -112,20 +123,25 @@ public final class MessageTimesPull {
         updateSlide()
     }
 
-    /// The pull was let go, or cancelled: `slide` goes back to 0, which the view animates. The
-    /// times show until `settled(after:)` gets the number this returns.
+    /// Keep the last position until the spring moves it, even if a time changes width.
     public func release() -> Int {
         start = nil
         pulled = 0
         releases += 1
-        if slide != 0 { slide = 0 }
         return releases
+    }
+
+    public func springBack(to position: CGFloat, after release: Int) {
+        guard release == releases, start == nil, showsTimes else { return }
+        slide = position
     }
 
     /// The bubbles are back after the release numbered `release`. The times hide, unless another
     /// pull began since.
     public func settled(after release: Int) {
         guard release == releases, start == nil, showsTimes else { return }
+        slide = 0
+        reveal = 0
         showsTimes = false
     }
 
@@ -134,22 +150,20 @@ public final class MessageTimesPull {
     /// The time beside message `id` shows `width` points wide, or changed width.
     public func timeMeasured(_ id: MessageID, width: CGFloat) {
         timeWidths[id] = width
+        guard start != nil else { return }
+        reveal = measuredReveal
         updateSlide()
     }
 
     /// The time beside message `id` went away: the times hid, or its row was unloaded.
     public func timeHidden(_ id: MessageID) {
-        guard timeWidths.removeValue(forKey: id) != nil else { return }
+        guard timeWidths.removeValue(forKey: id) != nil, start != nil else { return }
+        reveal = measuredReveal
         updateSlide()
     }
 
-    /// During a pull, slides the bubbles as far as the drag, or the widest time showing, says.
-    /// Between pulls `slide` stays where `release()` put it, so a time measured or hidden during the
-    /// spring back doesn't cut it short.
     private func updateSlide() {
-        guard start != nil else { return }
-        let widestTime = timeWidths.values.max() ?? 0
-        let slide = Self.slide(forPull: pulled, fullyRevealed: Self.fullyRevealed(widestTime: widestTime))
+        let slide = Self.slide(forPull: pulled, fullyRevealed: reveal)
         if slide != self.slide { self.slide = slide }
     }
 }
